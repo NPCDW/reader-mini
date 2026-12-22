@@ -22,7 +22,7 @@ body,
 }
 
 body {
-  background: #17181c;
+  background: #17191e;
   -webkit-user-select: none;
   user-select: none;
 }
@@ -30,7 +30,7 @@ body {
 /* 滚动条跟着暗色走：默认的亮灰条在暗底上是一条白边 */
 * {
   scrollbar-width: thin;
-  scrollbar-color: #4a4e57 transparent;
+  scrollbar-color: #4c6256 transparent;
 }
 
 ::-webkit-scrollbar {
@@ -43,13 +43,18 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #4a4e57;
+  background: #4c6256;
   border: 2px solid transparent;
   border-radius: 6px;
   background-clip: content-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #5d626d;
+  background: #6a8775;
   background-clip: content-box;
+}
+
+button:focus-visible {
+  outline: 2px solid #9be5ca;
+  outline-offset: 3px;
 }

@@ -330,12 +330,15 @@ onUnmounted(() => {
   <div class="shell">
     <aside class="rail">
       <div class="brand">
-        <span class="mark" aria-hidden="true">📖</span>
+        <span class="mark" aria-hidden="true">r.</span>
         <span class="name">reader-mini</span>
       </div>
-      <nav class="nav">
+      <nav class="nav" aria-label="主导航">
         <button
           :class="['nav-item', { on: tab === 'shelf' }]"
+          :aria-current="tab === 'shelf' ? 'page' : undefined"
+          aria-label="书架"
+          title="书架"
           @click="tab = 'shelf'"
         >
           <span class="ico" aria-hidden="true">▤</span>
@@ -344,6 +347,9 @@ onUnmounted(() => {
         </button>
         <button
           :class="['nav-item', { on: tab === 'settings' }]"
+          :aria-current="tab === 'settings' ? 'page' : undefined"
+          aria-label="设置"
+          title="设置"
           @click="tab = 'settings'"
         >
           <span class="ico" aria-hidden="true">⚙</span>
@@ -357,7 +363,7 @@ onUnmounted(() => {
 
     <div class="body">
       <header class="topbar">
-        <h1>{{ tab === "shelf" ? "我的书架" : "设置" }}</h1>
+        <h1>{{ tab === "shelf" ? (page === "toc" ? "章节目录" : "我的书架") : "设置" }}</h1>
         <p v-if="tab === 'shelf'" class="crumb">
           {{ page === "books" ? `${books.length} 本书` : currentBookName }}
         </p>
@@ -381,7 +387,10 @@ onUnmounted(() => {
         </button>
       </header>
 
-      <main v-if="tab === 'shelf'" class="content">
+      <main
+        v-if="tab === 'shelf'"
+        :class="['content', page === 'toc' ? 'toc-page' : 'shelf-page']"
+      >
         <template v-if="page === 'books'">
           <article v-for="(book, i) in books" :key="book.bookUrl || i" class="book">
             <div class="cover" aria-hidden="true">
@@ -410,16 +419,15 @@ onUnmounted(() => {
                 />
                 {{ openingUrl === book.bookUrl ? "加载中…" : "阅读" }}
               </button>
-              <button class="plain" @click="openToc(i)">目录</button>
+              <button class="plain" @click="openToc(i)">查看目录</button>
             </div>
           </article>
-          <p v-if="!books.length" class="empty">
-            {{
-              loading
-                ? "正在获取书架…"
-                : "书架为空：请先在「设置」里填写 baseUrl，再刷新"
-            }}
-          </p>
+          <div v-if="!books.length" class="empty" role="status">
+            <span :class="['empty-mark', { spinning: loading }]" aria-hidden="true">{{ loading ? "↻" : "书" }}</span>
+            <h2>{{ loading ? "正在获取书架" : "书架还没有书" }}</h2>
+            <p>{{ loading ? "正在从服务同步书籍，请稍候。" : "先在设置中填写服务地址，再刷新书架。" }}</p>
+            <button v-if="!loading" class="empty-action" @click="tab = 'settings'">前往设置 <span aria-hidden="true">→</span></button>
+          </div>
         </template>
 
         <template v-else>
@@ -430,12 +438,19 @@ onUnmounted(() => {
             <span class="crumb">{{ chapters.length }} 章</span>
           </div>
           <ul class="toc">
-            <li v-for="(ch, i) in chapters" :key="i" @click="openChapter(i)">
-              <span class="no">{{ i + 1 }}</span>
-              <span class="t">{{ ch.title }}</span>
+            <li v-for="(ch, i) in chapters" :key="i">
+              <button class="chapter-row" @click="openChapter(i)">
+                <span class="no">{{ i + 1 }}</span>
+                <span class="t">{{ ch.title || ('第 ' + (i + 1) + ' 章') }}</span>
+                <span class="chapter-arrow" aria-hidden="true">→</span>
+              </button>
             </li>
           </ul>
-          <p v-if="!chapters.length" class="empty">暂无目录</p>
+          <div v-if="!chapters.length" class="empty" role="status">
+            <span class="empty-mark" aria-hidden="true">▤</span>
+            <h2>{{ loading ? '正在获取目录' : '暂无目录' }}</h2>
+            <p>{{ loading ? '正在同步章节信息，请稍候。' : '这本书目前没有可显示的章节。' }}</p>
+          </div>
         </template>
       </main>
 
@@ -447,7 +462,7 @@ onUnmounted(() => {
         @dirty="dirty = $event"
       />
 
-      <footer class="statusbar">
+      <footer class="statusbar" role="status">
         <span :class="['status', { busy: loading }]">{{ status || "就绪" }}</span>
       </footer>
     </div>
@@ -456,309 +471,400 @@ onUnmounted(() => {
 
 <style scoped>
 .shell {
+  --app-bg: #17191e;
+  --app-line: #303740;
+  --app-accent: #9be5ca;
   display: flex;
   height: 100%;
-  /* 主窗口是两栏：左边窄导航，右边内容。整窗不滚，只有内容区滚 */
   overflow: hidden;
+  background: var(--app-bg);
 }
 
-/* ---- 左侧导航栏 ---- */
 .rail {
   display: flex;
-  flex-direction: column;
   flex: 0 0 200px;
-  padding: 16px 12px;
-  background: #1a1c21;
-  border-right: 1px solid #2b2f37;
+  flex-direction: column;
+  padding: 22px 12px 16px;
+  border-right: 1px solid #2d3635;
+  background: linear-gradient(178deg, #1d2525, #1a1f22 45%, #191d21);
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 6px 16px;
+  gap: 10px;
+  padding: 0 7px 30px;
 }
 
 .mark {
-  font-size: 18px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 37px;
+  height: 37px;
+  border: 1px solid #526f61;
+  border-radius: 11px;
+  background: linear-gradient(145deg, #3b5d4c, #283a32);
+  color: #d0f3df;
+  font-family: Georgia, serif;
+  font-size: 23px;
+  font-weight: 700;
+  letter-spacing: -0.08em;
 }
 
 .name {
-  font-size: 15px;
-  font-weight: 600;
-  color: #e9ebee;
-  letter-spacing: 0.02em;
+  color: #edf0ef;
+  font-size: 14px;
+  font-weight: 650;
 }
 
 .nav {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 6px;
+  width: 100%;
 }
 
 .nav-item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 38px;
+  min-height: 43px;
   padding: 0 10px;
-  border: none;
-  border-radius: 8px;
+  border: 1px solid transparent;
+  border-radius: 9px;
   background: transparent;
-  color: #a2a9b4;
+  color: #a3adab;
   font: inherit;
   font-size: 14px;
-  cursor: pointer;
   text-align: left;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
 }
 
 .nav-item:hover {
-  background: #22252b;
-  color: #d6d9de;
+  border-color: #343e3d;
+  background: #252c2d;
+  color: #e7edeb;
 }
 
 .nav-item.on {
-  background: #2b3a52;
-  color: #fff;
+  border-color: #3c5248;
+  background: linear-gradient(110deg, #293a32, #252e2e);
+  color: #c9f0dc;
+  box-shadow: inset 2px 0 var(--app-accent);
 }
 
 .ico {
-  width: 18px;
-  text-align: center;
-  opacity: 0.8;
+  display: grid;
+  place-items: center;
+  flex: 0 0 24px;
+  height: 24px;
+  border: 1px solid #394342;
+  border-radius: 7px;
+  background: #252c2d;
+  color: #afc0b7;
+}
+
+.nav-item.on .ico {
+  border-color: #4b6759;
+  background: #33493d;
+  color: #c9f0dc;
+}
+
+.badge,
+.crumb {
+  padding: 3px 8px;
+  border: 1px solid #394441;
+  border-radius: 99px;
+  background: #232a29;
+  color: #a5b9ae;
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 .badge {
+  min-width: 23px;
   margin-left: auto;
-  padding: 0 6px;
-  height: 18px;
-  line-height: 18px;
-  border-radius: 9px;
-  background: #2a2d34;
-  color: #838994;
-  font-size: 11px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
 .nav-item.on .badge {
-  background: #3d5a80;
-  color: #dbe7f5;
+  border-color: #496858;
+  background: #334a3d;
+  color: #d1f1df;
 }
 
 .rail-foot {
   margin-top: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  padding: 16px 9px 0;
+  border-top: 1px solid #303939;
 }
 
 .ver {
   margin: 0;
-  padding-left: 2px;
+  color: #84908e;
   font-size: 11px;
-  color: #5d626d;
 }
 
-/* ---- 右侧内容 ---- */
 .body {
   display: flex;
-  flex-direction: column;
   flex: 1;
+  flex-direction: column;
   min-width: 0;
+  min-height: 0;
 }
 
 .topbar {
   display: flex;
-  align-items: baseline;
+  flex-shrink: 0;
+  align-items: center;
   gap: 12px;
-  padding: 16px 20px 12px;
-  border-bottom: 1px solid #24272d;
+  min-height: 78px;
+  padding: 14px 23px;
+  border-bottom: 1px solid #2c3235;
+  background: linear-gradient(100deg, #1c2023, #191e20);
 }
 
 .topbar h1 {
+  flex-shrink: 0;
   margin: 0;
-  font-size: 18px;
+  color: #edf0ef;
+  font-size: 20px;
   font-weight: 600;
-  color: #e9ebee;
+  letter-spacing: -0.025em;
 }
 
 .crumb {
+  overflow: hidden;
+  min-width: 0;
+  max-width: 260px;
   margin: 0;
-  font-size: 12px;
-  color: #6f757f;
+  text-overflow: ellipsis;
 }
 
 .grow {
   flex: 1;
 }
 
-/* 右上角那一颗：书架上是「刷新书架」，设置里是「保存」 */
-.top-action {
-  align-self: center;
-  height: 30px;
-  padding: 0 14px;
-  border: 1px solid #33383f;
-  border-radius: 7px;
-  background: #212429;
-  color: #c9cdd4;
+.top-action,
+.ops button,
+.toc-head button,
+.empty-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 13px;
+  border: 1px solid #3d4848;
+  border-radius: 8px;
+  background: #252d2e;
+  color: #d5ddda;
   font: inherit;
-  font-size: 13px;
+  font-size: 12px;
   cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
 }
 
-.top-action:hover:not(:disabled) {
-  filter: brightness(1.18);
+.top-action {
+  flex-shrink: 0;
+  min-width: 100px;
 }
 
-.top-action:disabled {
+.top-action:hover:not(:disabled),
+.ops .plain:hover,
+.toc-head button:hover {
+  border-color: #5b7568;
+  background: #303938;
+}
+
+.top-action.primary,
+.ops .primary,
+.empty-action {
+  border-color: #8bc8a8;
+  background: var(--app-accent);
+  color: #14251d;
+  font-weight: 650;
+}
+
+.top-action.primary:hover,
+.ops .primary:hover:not(:disabled),
+.empty-action:hover {
+  border-color: #b6f1d5;
+  background: #b6f1d5;
+}
+
+.top-action.primary.armed {
+  box-shadow: 0 0 0 3px rgba(155, 229, 202, 0.16);
+}
+
+button:disabled {
   opacity: 0.6;
   cursor: default;
 }
 
-.top-action.primary {
-  border-color: transparent;
-  background: #4a6fa5;
-  color: #fff;
-}
-
-/* 表单改过：这颗「保存」才亮起来，读者一眼看得出还有没落地的改动 */
-.top-action.primary.armed {
-  box-shadow: 0 0 0 2px rgba(74, 111, 165, 0.35);
-}
-
 .content {
   flex: 1;
+  min-width: 0;
   min-height: 0;
+  padding: 22px 23px 25px;
   overflow-y: auto;
-  padding: 16px 20px;
+  background:
+    radial-gradient(ellipse at 93% 0%, rgba(96, 148, 126, 0.07), transparent 36%),
+    var(--app-bg);
 }
 
-/* ---- 书架卡片 ---- */
-.book {
-  display: flex;
-  align-items: flex-start;
+.shelf-page {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
   gap: 14px;
-  padding: 14px;
-  margin-bottom: 10px;
-  background: #1e2026;
-  border: 1px solid #2b2f37;
-  border-radius: 10px;
-  transition: border-color 0.15s ease;
+}
+
+.book {
+  display: grid;
+  grid-template-columns: 60px minmax(0, 1fr);
+  grid-template-rows: 1fr auto;
+  gap: 14px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--app-line);
+  border-radius: 13px;
+  background: linear-gradient(145deg, #1f232a, #1b1e24);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.12);
+  transition: border-color 140ms ease;
 }
 
 .book:hover {
-  border-color: #3d5a80;
+  border-color: #536c60;
 }
 
-/* 书名首字当封面：没有封面图，一个字比空白像个书 */
 .cover {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 44px;
-  height: 58px;
-  border-radius: 6px;
-  background: linear-gradient(160deg, #3d5a80, #2b3a52);
-  color: #dbe7f5;
-  font-size: 22px;
-  font-weight: 600;
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 86px;
+  border: 1px solid #526b5e;
+  border-radius: 5px 8px 8px 5px;
+  background: linear-gradient(145deg, #426b59, #233c34);
+  color: #e0f4e8;
+  font-family: "Songti SC", "STSong", serif;
+  font-size: 27px;
+  box-shadow: inset 4px 0 rgba(13, 25, 20, 0.22), 0 5px 13px rgba(0, 0, 0, 0.22);
+}
+
+.cover::before {
+  position: absolute;
+  inset: 7px 5px 7px 9px;
+  border: 1px solid rgba(235, 248, 237, 0.2);
+  border-radius: 3px;
+  content: "";
+}
+
+.book:nth-child(4n + 2) .cover {
+  border-color: #72654c;
+  background: linear-gradient(145deg, #675e43, #3a3629);
+  color: #f0e7ca;
+}
+
+.book:nth-child(4n + 3) .cover {
+  border-color: #596778;
+  background: linear-gradient(145deg, #53667c, #2d3c4a);
+  color: #dceafa;
+}
+
+.book:nth-child(4n) .cover {
+  border-color: #785c56;
+  background: linear-gradient(145deg, #694e4a, #3d302e);
+  color: #f5dfd9;
 }
 
 .info {
-  flex: 1;
   min-width: 0;
 }
 
 .info h3 {
+  display: -webkit-box;
+  overflow: hidden;
   margin: 0;
-  font-size: 16px;
+  color: #edf0ee;
+  font-size: 15px;
   font-weight: 600;
-  color: #e9ebee;
+  line-height: 1.5;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .meta,
 .progress,
 .intro {
-  margin: 4px 0 0;
+  margin: 6px 0 0;
+  color: #99a5a0;
   font-size: 12px;
-}
-
-.meta {
-  color: #868c96;
+  line-height: 1.6;
 }
 
 .progress {
   display: flex;
   align-items: center;
-  gap: 6px;
-  color: #7ea6dd;
+  gap: 5px;
+  color: #a9cbb9;
+  font-size: 11px;
+}
+
+.progress > span:first-child,
+.sep {
+  flex-shrink: 0;
 }
 
 .sep {
-  color: #4a4e57;
+  color: #63716e;
 }
 
 .ell {
   overflow: hidden;
-  white-space: nowrap;
+  min-width: 0;
+  color: #8e9d99;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .intro {
-  color: #9aa0aa;
   display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
   overflow: hidden;
+  color: #929c99;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .ops {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  width: 96px;
-  flex: 0 0 auto;
+  grid-column: 1 / -1;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid #30383a;
 }
 
-button.primary,
-button.plain {
-  height: 32px;
-  border: none;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 13px;
+.ops .primary {
+  flex: 1;
 }
 
-button.primary {
-  background: #4a6fa5;
-  color: #fff;
+.ops .plain {
+  min-width: 78px;
 }
 
-button.plain {
-  background: #2a2d34;
-  color: #c9cdd4;
-}
-
-button.primary:hover:not(:disabled),
-button.plain:hover:not(:disabled) {
-  filter: brightness(1.15);
-}
-
-button.primary:disabled {
-  opacity: 0.75;
-  cursor: default;
-}
-
-/* 按钮里那个转圈：取正文要联网，等的时候让按钮自己说在忙 */
-button.primary .spinner {
-  display: inline-block;
-  width: 11px;
-  height: 11px;
-  margin-right: 6px;
-  vertical-align: -1px;
+.spinner {
+  width: 12px;
+  height: 12px;
   border: 2px solid currentColor;
-  /* 留一道缺口，转起来才看得出在动 */
   border-top-color: transparent;
   border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+.spinning {
   animation: spin 0.8s linear infinite;
 }
 
@@ -768,95 +874,265 @@ button.primary .spinner {
   }
 }
 
-/* ---- 目录 ---- */
+.toc-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
 .toc-head {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-bottom: 12px;
-}
-
-.toc-head button {
-  width: 100px;
-  height: 30px;
-  border: none;
-  border-radius: 6px;
-  background: #2a2d34;
-  color: #c9cdd4;
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.toc-head button:hover {
-  filter: brightness(1.15);
+  gap: 13px;
+  padding: 14px;
+  border: 1px solid #303a3a;
+  border-radius: 11px;
+  background: linear-gradient(135deg, #24312c, #1e2428);
 }
 
 .toc-head strong {
-  color: #e9ebee;
+  color: #e7eeea;
+  font-size: 13px;
+}
+
+.toc-head .crumb {
+  flex-shrink: 0;
 }
 
 .toc {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
 .toc li {
+  min-width: 0;
+}
+
+.chapter-row {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 9px 12px;
-  margin-bottom: 4px;
-  background: #1e2026;
-  border-radius: 6px;
+  width: 100%;
+  min-height: 46px;
+  padding: 8px 11px;
+  border: 1px solid var(--app-line);
+  border-radius: 8px;
+  background: #1e2329;
+  color: #cbd2cf;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
   cursor: pointer;
-  font-size: 13px;
-  color: #c9cdd4;
+  transition: border-color 140ms ease, background 140ms ease;
 }
 
-.toc li:hover {
-  background: #2b3037;
-  color: #e9ebee;
+.chapter-row:hover {
+  border-color: #536c60;
+  background: #25322c;
 }
 
 .toc .no {
-  flex: 0 0 28px;
-  color: #5d626d;
-  font-size: 11px;
-  text-align: right;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  min-width: 27px;
+  padding: 3px;
+  border: 1px solid #394440;
+  border-radius: 6px;
+  background: #272f30;
+  color: #a3c7b3;
+  font-size: 10px;
   font-variant-numeric: tabular-nums;
 }
 
 .toc .t {
   overflow: hidden;
-  white-space: nowrap;
+  min-width: 0;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chapter-arrow {
+  margin-left: auto;
+  color: #7ba68d;
 }
 
 .empty {
-  padding: 48px 0;
+  display: flex;
+  grid-column: 1 / -1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 280px;
+  padding: 30px;
+  border: 1px dashed #3b4941;
+  border-radius: 13px;
+  background: radial-gradient(ellipse at 50% 30%, rgba(111, 170, 140, 0.06), transparent 65%);
   text-align: center;
-  color: #767c86;
-  font-size: 13px;
 }
 
-/* ---- 状态栏 ---- */
+.empty-mark {
+  display: grid;
+  place-items: center;
+  width: 47px;
+  height: 52px;
+  border: 1px solid #465b4f;
+  border-radius: 10px;
+  background: linear-gradient(145deg, #2b3b32, #232b2b);
+  color: #b4e2c9;
+  font-family: "Songti SC", "STSong", serif;
+  font-size: 21px;
+}
+
+.empty h2 {
+  margin: 0;
+  color: #e1e8e4;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.empty p {
+  max-width: 440px;
+  margin: 0;
+  color: #98a59e;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.empty-action {
+  margin-top: 4px;
+}
+
 .statusbar {
   display: flex;
+  flex: 0 0 32px;
   align-items: center;
-  height: 28px;
-  padding: 0 20px;
-  border-top: 1px solid #24272d;
-  background: #1a1c21;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 23px;
+  border-top: 1px solid var(--app-line);
+  background: #191e21;
+}
+
+.statusbar::before {
+  flex: 0 0 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #9bbbaa;
+  content: "";
 }
 
 .status {
-  font-size: 12px;
-  color: #7ea6dd;
+  overflow: hidden;
+  color: #a5b4ac;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .status.busy {
   color: #d8b46a;
+}
+
+@media (min-width: 1400px) {
+  .shelf-page {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 900px) {
+  .rail {
+    flex-basis: 70px;
+    align-items: center;
+    padding-right: 8px;
+    padding-left: 8px;
+  }
+
+  .brand {
+    padding-right: 0;
+    padding-left: 0;
+  }
+
+  .name,
+  .nav-item > span:not(.ico):not(.badge) {
+    display: none;
+  }
+
+  .nav-item {
+    justify-content: center;
+    padding: 0;
+  }
+
+  .badge {
+    position: absolute;
+    right: 0;
+    bottom: 1px;
+    min-width: 16px;
+    padding: 0 3px;
+    font-size: 8px;
+  }
+
+  .rail-foot {
+    padding-right: 0;
+    padding-left: 0;
+  }
+
+  .ver {
+    font-size: 9px;
+  }
+}
+
+@media (max-width: 680px) {
+  .content {
+    padding: 16px;
+  }
+
+  .shelf-page,
+  .toc {
+    grid-template-columns: 1fr;
+  }
+
+  .topbar {
+    flex-wrap: wrap;
+    gap: 9px;
+    min-height: 68px;
+    padding: 14px;
+  }
+
+  .topbar h1 {
+    font-size: 17px;
+  }
+
+  .top-action {
+    min-width: 0;
+    min-height: 33px;
+    padding: 0 9px;
+    font-size: 11px;
+  }
+
+  .toc-head {
+    flex-wrap: wrap;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nav-item,
+  .top-action,
+  .ops button,
+  .book,
+  .chapter-row,
+  .empty-action {
+    transition: none;
+  }
+
+  .spinner,
+  .spinning {
+    animation: none;
+  }
 }
 </style>

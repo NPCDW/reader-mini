@@ -18,7 +18,8 @@
         "width": 1000,
         "height": 680,
         "resizable": true,
-        "backgroundColor": "#17181C"
+        "backgroundColor": "#17191E",
+        "theme": "Dark"
       }
     ],
     "security": {

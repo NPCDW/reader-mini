@@ -279,221 +279,277 @@ defineExpose({ submit: save });
 
 <template>
   <div class="settings">
-    <section class="card">
-      <h2>服务</h2>
-      <label class="field">
-        <span>服务地址 baseUrl</span>
-        <input v-model="form.baseUrl" type="text" spellcheck="false" />
-      </label>
-    </section>
+    <div class="settings-intro">
+      <div>
+        <span class="eyebrow">READER PREFERENCES</span>
+        <h2>阅读偏好</h2>
+        <p>调整阅读外观、快捷操作与服务连接。</p>
+      </div>
+      <div class="current-theme">
+        <span class="live-dot" aria-hidden="true" />
+        <span>当前主题</span>
+        <strong>{{ activeTheme?.name || "默认主题" }}</strong>
+      </div>
+    </div>
 
-    <section class="card">
-      <h2>字体主题</h2>
-      <p class="hint">
-        一套主题就是一套阅读样式：底色、字色、字体、字号、字重、行高。
-        点圆圈选中它，被选中的那套就是阅读页面的样式；一条圆圈一套，圆圈的底是
-        这套的底色，圈里那个「字」用的是这套的字与字色
-      </p>
+    <section class="panel theme-panel">
+      <div class="section-heading">
+        <div class="section-icon" aria-hidden="true">Aa</div>
+        <div class="section-title">
+          <h3>阅读主题</h3>
+          <p>选择一套样式，再按自己的习惯细调。</p>
+        </div>
+        <span class="theme-count">{{ themes.length }} 套主题</span>
+      </div>
 
       <div class="themes">
-        <div
+        <button
           v-for="theme in themes"
           :key="theme.id"
-          :class="['theme', { on: theme.id === activeId }]"
-          role="button"
+          :class="['theme-tile', { on: theme.id === activeId }]"
+          type="button"
           :aria-pressed="theme.id === activeId"
           :title="theme.name"
           @click="selectTheme(theme.id)"
         >
-          <span class="swatch" :style="swatchStyle(theme)">字</span>
-          <span class="tname">{{ theme.name }}</span>
-        </div>
-        <div class="theme add" role="button" title="新增主题" @click="addTheme">
-          <span class="swatch plus">＋</span>
-          <span class="tname">新增</span>
-        </div>
+          <span class="tile-swatch" :style="swatchStyle(theme)">Aa</span>
+          <span class="tile-copy">
+            <strong>{{ theme.name }}</strong>
+            <small>{{ theme.fontSize }} px · {{ theme.fontFamily }}</small>
+          </span>
+          <span v-if="theme.id === activeId" class="selected-mark" aria-hidden="true">✓</span>
+        </button>
+        <button class="theme-tile add-theme" type="button" title="新增主题" @click="addTheme">
+          <span class="add-mark" aria-hidden="true">＋</span>
+          <span class="tile-copy">
+            <strong>新增主题</strong>
+            <small>复制当前样式</small>
+          </span>
+        </button>
       </div>
 
       <template v-if="activeTheme">
-        <div class="grid">
-          <label class="field name">
-            <span>主题名称</span>
-            <input
-              :value="activeTheme.name"
-              type="text"
-              spellcheck="false"
-              @input="updateTheme('name', $event.target.value)"
-            />
-          </label>
-          <span class="grow" />
-          <button
-            class="plain danger"
-            :disabled="themes.length <= 1"
-            @click="askRemoveTheme"
-          >
-            删除这个主题
-          </button>
-        </div>
-        <div class="grid">
-          <label class="field">
-            <span>背景色</span>
-            <input
-              :value="activeTheme.bg"
-              type="text"
-              spellcheck="false"
-              @input="updateTheme('bg', $event.target.value)"
-            />
-          </label>
-          <label class="field">
-            <span>字体色</span>
-            <input
-              :value="activeTheme.fg"
-              type="text"
-              spellcheck="false"
-              @input="updateTheme('fg', $event.target.value)"
-            />
-          </label>
-          <label class="field">
-            <span>字号</span>
-            <input
-              :value="activeTheme.fontSize"
-              type="number"
-              min="8"
-              max="72"
-              @input="updateTheme('fontSize', Number($event.target.value))"
-            />
-          </label>
-          <label class="field">
-            <span>行高倍数</span>
-            <input
-              :value="activeTheme.lineHeight"
-              type="number"
-              step="0.1"
-              min="1"
-              @input="updateTheme('lineHeight', Number($event.target.value))"
-            />
-          </label>
-        </div>
-        <div class="grid">
-          <label class="field wide">
-            <span>字体</span>
-            <input
-              :value="activeTheme.fontFamily"
-              type="text"
-              spellcheck="false"
-              placeholder="system-ui、Microsoft YaHei、serif…"
-              @input="updateTheme('fontFamily', $event.target.value)"
-            />
-          </label>
-          <label class="field">
-            <span>字重</span>
-            <select
-              :value="activeTheme.fontWeight"
-              @change="updateTheme('fontWeight', $event.target.value)"
+        <div class="theme-workbench">
+          <div class="preview-card" :style="{ background: activeTheme.bg, color: activeTheme.fg }">
+            <div class="preview-head">
+              <span>即时预览</span>
+              <span>{{ activeTheme.fontSize }} PX</span>
+            </div>
+            <p
+              class="preview-copy"
+              :style="{
+                fontFamily: activeTheme.fontFamily,
+                fontWeight: activeTheme.fontWeight,
+                fontSize: `${activeTheme.fontSize}px`,
+                lineHeight: activeTheme.lineHeight,
+              }"
             >
-              <option v-for="w in FONT_WEIGHTS" :key="w.value" :value="w.value">
-                {{ w.label }}
-              </option>
-            </select>
-          </label>
+              这段字就是阅读页面的样子。
+            </p>
+            <span class="preview-caption">Aa · 中文排版示例</span>
+          </div>
+
+          <div class="theme-form">
+            <div class="editor-top">
+              <label class="field name-field">
+                <span>主题名称</span>
+                <input
+                  :value="activeTheme.name"
+                  type="text"
+                  spellcheck="false"
+                  @input="updateTheme('name', $event.target.value)"
+                />
+              </label>
+              <button
+                class="delete-theme"
+                type="button"
+                :disabled="themes.length <= 1"
+                @click="askRemoveTheme"
+              >
+                删除主题
+              </button>
+            </div>
+            <div class="control-grid">
+              <label class="field">
+                <span>背景色</span>
+                <input
+                  :value="activeTheme.bg"
+                  type="text"
+                  spellcheck="false"
+                  @input="updateTheme('bg', $event.target.value)"
+                />
+              </label>
+              <label class="field">
+                <span>字体色</span>
+                <input
+                  :value="activeTheme.fg"
+                  type="text"
+                  spellcheck="false"
+                  @input="updateTheme('fg', $event.target.value)"
+                />
+              </label>
+              <label class="field">
+                <span>字号</span>
+                <input
+                  :value="activeTheme.fontSize"
+                  type="number"
+                  min="8"
+                  max="72"
+                  @input="updateTheme('fontSize', Number($event.target.value))"
+                />
+              </label>
+              <label class="field">
+                <span>行高倍数</span>
+                <input
+                  :value="activeTheme.lineHeight"
+                  type="number"
+                  step="0.1"
+                  min="1"
+                  @input="updateTheme('lineHeight', Number($event.target.value))"
+                />
+              </label>
+              <label class="field font-field">
+                <span>字体</span>
+                <input
+                  :value="activeTheme.fontFamily"
+                  type="text"
+                  spellcheck="false"
+                  placeholder="system-ui、Microsoft YaHei、serif…"
+                  @input="updateTheme('fontFamily', $event.target.value)"
+                />
+              </label>
+              <label class="field">
+                <span>字重</span>
+                <select
+                  :value="activeTheme.fontWeight"
+                  @change="updateTheme('fontWeight', $event.target.value)"
+                >
+                  <option v-for="w in FONT_WEIGHTS" :key="w.value" :value="w.value">
+                    {{ w.label }}
+                  </option>
+                </select>
+              </label>
+            </div>
+          </div>
         </div>
-        <p class="preview" :style="{ background: activeTheme.bg, color: activeTheme.fg }">
-          <span
-            :style="{
-              fontFamily: activeTheme.fontFamily,
-              fontWeight: activeTheme.fontWeight,
-              fontSize: `${activeTheme.fontSize}px`,
-              lineHeight: activeTheme.lineHeight,
-            }"
-          >
-            这段字就是阅读页面的样子。
-          </span>
-        </p>
       </template>
     </section>
 
-    <section class="card">
-      <h2>阅读快捷键</h2>
-      <p class="hint">
-        阅读窗口只认这三个键，其余按键（含鼠标滚轮和右键）一律屏蔽。
-        每项只录制一个按键，支持 Ctrl、Shift、Alt、Meta 等控制键，按下后立即结束录制。
-        如果选择了全局快捷键使用的控制键，按组合键时也会先触发这里的动作。
-      </p>
-      <div class="grid keys">
-        <div v-for="slot in KEY_SLOTS" :key="slot.name" class="field">
-          <span>{{ slot.label }}</span>
+    <div class="settings-grid">
+      <section class="panel compact-panel">
+        <div class="section-heading">
+          <div class="section-icon" aria-hidden="true">⌁</div>
+          <div class="section-title">
+            <h3>服务连接</h3>
+            <p>填写书源服务的地址。</p>
+          </div>
+        </div>
+        <label class="field">
+          <span>服务地址 <code>baseUrl</code></span>
+          <input v-model="form.baseUrl" type="text" spellcheck="false" />
+        </label>
+      </section>
+
+      <section class="panel compact-panel">
+        <div class="section-heading">
+          <div class="section-icon" aria-hidden="true">⌨</div>
+          <div class="section-title">
+            <h3>阅读快捷键</h3>
+            <p>单键控制阅读窗口。</p>
+          </div>
+        </div>
+        <div class="shortcut-list">
+          <div v-for="slot in KEY_SLOTS" :key="slot.name" class="field">
+            <span>{{ slot.label }}</span>
+            <button
+              :class="['capture', { on: capturing === slot.name }]"
+              @click="startCapture(slot.name)"
+              @keydown="captureKey($event, slot.name)"
+              @keyup="releaseCaptureKey"
+              @blur="captureHeldKey = ''"
+            >
+              <span>{{ capturing === slot.name ? "请按下按键…" : form[slot.name] || "点击这里，再按下按键" }}</span>
+              <kbd aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+        <p class="help-copy">
+          阅读窗口只认这三个键，其余按键（含鼠标滚轮和右键）一律屏蔽。
+          每项只录制一个按键，支持 Ctrl、Shift、Alt、Meta 等控制键，按下后立即结束录制。
+          如果选择了全局快捷键使用的控制键，按组合键时也会先触发这里的动作。
+        </p>
+      </section>
+
+      <section class="panel compact-panel">
+        <div class="section-heading">
+          <div class="section-icon" aria-hidden="true">⌘</div>
+          <div class="section-title">
+            <h3>全局快捷键</h3>
+            <p>从其他窗口呼出或收起阅读页。</p>
+          </div>
+        </div>
+        <label class="field">
+          <span>呼出 / 收起阅读窗口（保存后立即生效）</span>
           <button
-            :class="['capture', { on: capturing === slot.name }]"
-            @click="startCapture(slot.name)"
-            @keydown="captureKey($event, slot.name)"
+            :class="['capture global-capture', { on: capturing === 'hotkey' }]"
+            @click="startCapture('hotkey')"
+            @keydown="captureKey($event, 'hotkey')"
             @keyup="releaseCaptureKey"
             @blur="captureHeldKey = ''"
           >
-            {{
-              capturing === slot.name
-                ? "请按下按键…"
-                : form[slot.name] || "点击这里，再按下按键"
-            }}
+            <span>{{ capturing === "hotkey" ? "请按下组合键…" : form.hotkey || "点击这里，再按下组合键" }}</span>
+            <kbd aria-hidden="true" />
           </button>
+        </label>
+        <div class="active-shortcut">
+          <span class="live-dot" aria-hidden="true" />
+          <span>当前生效</span>
+          <kbd>{{ config.hotkey }}</kbd>
         </div>
-      </div>
-    </section>
+      </section>
 
-    <section class="card">
-      <h2>全局快捷键</h2>
-      <label class="field">
-        <span>呼出 / 收起阅读窗口（保存后立即生效）</span>
-        <button
-          :class="['capture', { on: capturing === 'hotkey' }]"
-          @click="startCapture('hotkey')"
-          @keydown="captureKey($event, 'hotkey')"
-          @keyup="releaseCaptureKey"
-          @blur="captureHeldKey = ''"
-        >
-          {{
-            capturing === "hotkey"
-              ? "请按下组合键…"
-              : form.hotkey || "点击这里，再按下组合键"
-          }}
-        </button>
-      </label>
-      <p class="hint">当前生效：{{ config.hotkey }}</p>
-    </section>
-
-    <section class="card">
-      <h2>窗口行为</h2>
-      <label class="check">
-        <input v-model="form.closeOnBlur" type="checkbox" />
-        <span>阅读窗口失去焦点后自动关闭</span>
-      </label>
-      <p class="hint">
-        默认关闭：开着它时点一下别处窗口就没了。不选的话只按
-        <code>Esc</code>（或你设的隐藏键）/ 右上角 ✕ / 同一个全局快捷键收起
-      </p>
-      <p class="hint">
-        拖拽、拉伸窗口不会触发关闭 —— 焦点回来或松手之后才算真的切走
-      </p>
-    </section>
-
-    <p v-if="hotkeyError" class="error">{{ hotkeyError }}</p>
-
-    <!-- 保存只留右上角那一颗（App.vue 的顶栏），这里不再放第二颗：
-         同一个动作两处入口，读者总会怀疑它们是不是一样 -->
-    <div v-if="capturing" class="actions">
-      <button class="plain" @click="startCapture('')">取消录制</button>
+      <section class="panel compact-panel behavior-panel">
+        <div class="section-heading">
+          <div class="section-icon" aria-hidden="true">◉</div>
+          <div class="section-title">
+            <h3>窗口行为</h3>
+            <p>决定窗口何时自动收起。</p>
+          </div>
+        </div>
+        <label class="toggle-row">
+          <span class="toggle-copy">
+            <strong>失去焦点后自动收起</strong>
+            <small>点到其他窗口时隐藏阅读窗口</small>
+          </span>
+          <input v-model="form.closeOnBlur" type="checkbox" />
+          <span class="toggle-switch" aria-hidden="true" />
+        </label>
+        <p class="help-copy">
+          默认关闭：开着它时点一下别处窗口就没了。不选的话只按
+          <code>Esc</code>（或你设的隐藏键）/ 右上角 ✕ / 同一个全局快捷键收起。
+          拖拽、拉伸窗口不会触发关闭 —— 焦点回来或松手之后才算真的切走。
+        </p>
+      </section>
     </div>
 
-    <!-- 删除主题的确认框：删掉就没了的动作，先问一句 -->
+    <p v-if="hotkeyError" class="error" role="alert">{{ hotkeyError }}</p>
+
+    <div v-if="capturing" class="capture-actions">
+      <span>录制中，按下对应按键即可完成</span>
+      <button class="cancel-capture" @click="startCapture('')">取消录制</button>
+    </div>
+
     <div v-if="pendingRemoveId" class="mask" @click.self="pendingRemoveId = ''">
       <div class="dialog" role="alertdialog" aria-modal="true">
+        <div class="dialog-mark" aria-hidden="true">!</div>
         <h3>删除字体主题</h3>
         <p>
           确定删除「{{ pendingRemoveName }}」吗？删掉之后就不在列表里了。
           这一套的样式设置会跟着没，且不能撤销。
         </p>
         <div class="dialog-actions">
-          <button class="plain" @click="pendingRemoveId = ''">取消</button>
-          <button class="plain danger" @click="confirmRemoveTheme">删除</button>
+          <button class="cancel-capture" @click="pendingRemoveId = ''">取消</button>
+          <button class="confirm-delete" @click="confirmRemoveTheme">删除主题</button>
         </div>
       </div>
     </div>
@@ -502,266 +558,660 @@ defineExpose({ submit: save });
 
 <style scoped>
 .settings {
+  --accent: #9be5ca;
+  --accent-strong: #c2f3df;
+  --surface: #1c2026;
+  --surface-raised: #22272e;
+  --line: #303740;
+  --muted: #858d98;
   flex: 1;
-  /* 与书架那一块同理：flex 项默认不肯矮过内容，不给 0 会把外壳顶出滚动条 */
   min-height: 0;
   overflow-y: auto;
-  padding: 16px;
+  padding: 22px 24px 28px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 16px;
   align-items: stretch;
+  background:
+    radial-gradient(ellipse at 92% 0%, rgba(94, 147, 126, 0.08), transparent 32%),
+    #17191e;
+  color: #e4e7e9;
 }
 
-.card {
+.settings-intro {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 0 2px 2px;
+}
+
+.eyebrow {
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+}
+
+.settings-intro h2 {
+  margin: 5px 0 3px;
+  color: #f1f2f1;
+  font-size: 23px;
+  font-weight: 600;
+  letter-spacing: -0.035em;
+}
+
+.settings-intro p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.current-theme {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 0 11px;
+  border: 1px solid #303b39;
+  border-radius: 999px;
+  background: rgba(32, 43, 41, 0.62);
+  color: #9aa6a3;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.current-theme strong {
+  color: #d8eee5;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.live-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 10px rgba(155, 229, 202, 0.45);
+}
+
+.panel {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 14px;
-  background: #1e2026;
-  border: 1px solid #2b2f37;
-  border-radius: 10px;
+  gap: 16px;
+  min-width: 0;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: linear-gradient(145deg, rgba(31, 35, 42, 0.98), rgba(27, 30, 36, 0.98));
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.12);
 }
 
-.card h2 {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  color: #8f97a3;
-  text-transform: uppercase;
-}
-
-.grid {
+.section-heading {
   display: flex;
-  gap: 10px;
-  width: 100%;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
 }
 
-.grid.keys {
-  flex-wrap: wrap;
+.section-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  border: 1px solid #34433f;
+  border-radius: 10px;
+  background: #222e2c;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 650;
 }
 
-/* ---- 字体主题：一条圆圈一套，「选中的那套」用一圈边框标出来 ---- */
+.section-title {
+  min-width: 0;
+}
+
+.section-title h3 {
+  margin: 0;
+  color: #e8ebea;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.section-title p {
+  margin: 3px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.theme-count {
+  margin-left: auto;
+  padding: 5px 9px;
+  border: 1px solid #343b42;
+  border-radius: 999px;
+  color: #9aa1a8;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
 .themes {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
-  gap: 14px;
+  gap: 8px;
 }
 
-.theme {
+.theme-tile {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 170px;
+  max-width: 230px;
+  min-height: 60px;
+  flex: 1 1 175px;
+  padding: 8px 30px 8px 9px;
+  border: 1px solid #343a42;
+  border-radius: 10px;
+  background: #20242a;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, transform 140ms ease;
+}
+
+.theme-tile:hover {
+  border-color: #53635f;
+  background: #252b30;
+  transform: translateY(-1px);
+}
+
+.theme-tile.on {
+  border-color: #668e7e;
+  background: linear-gradient(135deg, #26332f, #222a2b);
+  box-shadow: inset 0 0 0 1px rgba(155, 229, 202, 0.13);
+}
+
+.tile-swatch {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 42px;
+  flex: 0 0 40px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 7px;
+  font-size: 17px;
+  line-height: 1;
+}
+
+.tile-copy {
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  gap: 4px;
+}
+
+.tile-copy strong {
+  overflow: hidden;
+  color: #dce0df;
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tile-copy small {
+  overflow: hidden;
+  color: #858d92;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.theme-tile.on .tile-copy strong {
+  color: #d5f2e5;
+}
+
+.selected-mark {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #14221e;
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.add-theme {
+  border-style: dashed;
+  background: rgba(31, 35, 41, 0.55);
+}
+
+.add-mark {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 42px;
+  flex: 0 0 40px;
+  border: 1px dashed #515b60;
+  border-radius: 7px;
+  color: #aab6b1;
+  font-size: 20px;
+}
+
+.theme-workbench {
+  display: grid;
+  grid-template-columns: minmax(180px, 0.8fr) minmax(0, 1.7fr);
+  gap: 15px;
+  padding-top: 15px;
+  border-top: 1px solid #2c3239;
+}
+
+.preview-card {
+  display: flex;
+  flex-direction: column;
+  min-height: 194px;
+  padding: 13px 15px 12px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+}
+
+.preview-head {
+  display: flex;
   align-items: center;
-  gap: 6px;
-  width: 62px;
+  justify-content: space-between;
+  padding-bottom: 11px;
+  border-bottom: 1px solid currentColor;
+  opacity: 0.66;
+  font-family: inherit;
+  font-size: 9px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+.preview-copy {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  margin: 11px 0 7px;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.preview-caption {
+  opacity: 0.56;
+  font-size: 9px;
+  letter-spacing: 0.04em;
+}
+
+.theme-form {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 13px;
+  min-width: 0;
+}
+
+.editor-top {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.name-field {
+  flex: 1;
+  min-width: 0;
+}
+
+.delete-theme {
+  height: 36px;
+  flex: 0 0 auto;
+  padding: 0 11px;
+  border: 1px solid #493735;
+  border-radius: 7px;
+  background: #302422;
+  color: #db9485;
+  font: inherit;
+  font-size: 11px;
   cursor: pointer;
 }
 
-/* 圆圈：底是这套主题的底色，圈里那个「字」用的就是这套的字与字色 */
-.swatch {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
-  border: 1px solid #3a3f47;
-  font-size: 18px;
-  line-height: 1;
-  user-select: none;
+.delete-theme:hover:not(:disabled) {
+  border-color: #795248;
+  background: #3a2825;
 }
 
-.theme.on .swatch {
-  /* 选中：留一圈呼吸的缝，再套一层亮边 —— 圈与圈之间不挤在一起才看得清 */
-  box-shadow: 0 0 0 3px #1e2026, 0 0 0 5px #4a6fa5;
-}
-
-.theme.add .swatch {
-  background: #212429;
-  color: #838994;
-  border-style: dashed;
-}
-
-.theme:hover .swatch {
-  border-color: #4a6fa5;
-}
-
-.tname {
-  max-width: 100%;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: 12px;
-  color: #a2a9b4;
-}
-
-.theme.on .tname {
-  color: #7ea6dd;
-}
-
-/* 主题名那一行：左边输入框，右边「删除这个主题」 */
-.grid .grow {
-  flex: 1;
-}
-
-.grid .field.name {
-  flex: 0 1 220px;
-  max-width: 220px;
-}
-
-.plain.danger {
-  align-self: flex-end;
-  color: #e0685a;
-  border: 1px solid #4a2f2c;
-  background: #2a1f1e;
-}
-
-.plain.danger:disabled {
-  opacity: 0.45;
+.delete-theme:disabled {
+  opacity: 0.42;
   cursor: default;
 }
 
-/* 小样：直接拿这套主题的色与字排一段，选之前先看见 */
-.preview {
-  margin: 0;
-  padding: 12px;
-  border-radius: 8px;
-  border: 1px solid #2b2f37;
-  overflow: hidden;
+.control-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
 }
 
-.grid.keys .field {
-  flex: 1;
-  min-width: 140px;
+.font-field {
+  grid-column: span 1;
 }
 
-.field,
-.field-label {
-  width: 100%;
-  color: #c9cdd4;
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 14px;
+}
+
+.compact-panel {
+  gap: 14px;
+  min-height: 174px;
 }
 
 .field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  font-size: 13px;
-}
-
-.field-label {
-  margin-top: 4px;
-}
-
-.row {
-  display: flex;
-  gap: 10px;
+  gap: 7px;
   width: 100%;
+  min-width: 0;
+  color: #cbd0d0;
+  font-size: 11px;
+  font-weight: 550;
 }
 
-input,
-select {
-  width: 100%;
-  height: 38px;
-  padding: 0 8px;
-  font: inherit;
-  color: inherit;
-  background: #212429;
-  border: 1px solid #3a3f47;
-  border-radius: 6px;
-  outline: none;
-}
-
-select {
-  cursor: pointer;
-}
-
-input:focus,
-select:focus {
-  border-color: #4a6fa5;
-}
-
-/* 勾选项不吃上面那条「输入框撑满一行」的规则 */
-input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
-  flex: 0 0 auto;
-  margin: 0;
-  accent-color: #4a6fa5;
-  cursor: pointer;
-}
-
-.check {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  color: #c9cdd4;
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.check code {
-  padding: 0 4px;
-  background: #2a2d34;
+.field code,
+.help-copy code {
+  padding: 2px 5px;
+  border: 1px solid #343b42;
   border-radius: 4px;
-  font-size: 12px;
+  background: #252a30;
+  color: #aeb9b5;
+  font-family: ui-monospace, "SF Mono", Consolas, monospace;
+  font-size: 10px;
+  font-weight: 500;
 }
 
-.capture,
-.plain {
-  height: 38px;
-  border: 1px solid #3a3f47;
-  border-radius: 6px;
-  background: #212429;
-  color: #c9cdd4;
-  font: inherit;
-  cursor: pointer;
-  text-align: left;
+.field input,
+.field select {
+  width: 100%;
+  height: 36px;
+  min-width: 0;
   padding: 0 10px;
+  border: 1px solid #3b4249;
+  border-radius: 7px;
+  outline: none;
+  background: #191d22;
+  color: #e0e4e2;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 450;
+  transition: border-color 120ms ease, box-shadow 120ms ease, background 120ms ease;
 }
 
-.capture:hover,
-.plain:hover {
-  filter: brightness(1.15);
+.field select {
+  cursor: pointer;
+}
+
+.field input::placeholder {
+  color: #646d74;
+}
+
+.field input:focus,
+.field select:focus {
+  border-color: #6d9b87;
+  background: #1c2325;
+  box-shadow: 0 0 0 3px rgba(117, 176, 151, 0.12);
+}
+
+.shortcut-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.shortcut-list .field {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 35px;
 }
 
 .capture {
-  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: min(190px, 58%);
+  min-width: 120px;
+  height: 35px;
+  padding: 0 8px 0 11px;
+  border: 1px solid #394149;
+  border-radius: 7px;
+  background: #1a1e23;
+  color: #d5dad8;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.capture > span {
+  overflow: hidden;
   font-family: ui-monospace, "SF Mono", Consolas, monospace;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.capture kbd,
+.active-shortcut kbd {
+  display: grid;
+  place-items: center;
+  min-width: 26px;
+  height: 22px;
+  padding: 0 5px;
+  border: 1px solid #3d484a;
+  border-radius: 5px;
+  background: #242b2c;
+  color: #96b5a7;
+  font-family: inherit;
+  font-size: 0;
+  font-weight: 650;
+  line-height: 1;
+}
+
+.capture kbd::after {
+  content: "改";
+  font-size: 9px;
+}
+
+.capture.on kbd::after {
+  content: "●";
+}
+
+.capture:hover {
+  border-color: #586c65;
+  background: #202629;
 }
 
 .capture.on {
-  border-color: #4a6fa5;
-  color: #7ea6dd;
+  border-color: #78ae95;
+  background: #202d29;
+  color: var(--accent-strong);
+  box-shadow: 0 0 0 3px rgba(117, 176, 151, 0.1);
 }
 
-.plain {
-  width: 110px;
-  background: #2a2d34;
+.capture.on kbd {
   border-color: transparent;
-  text-align: center;
+  background: transparent;
+  color: var(--accent);
 }
 
-.actions {
+.global-capture {
+  width: 100%;
+  max-width: none;
+}
+
+.active-shortcut {
   display: flex;
-  gap: 10px;
+  align-items: center;
+  gap: 8px;
+  color: #858e90;
+  font-size: 10px;
 }
 
-.hint,
+.active-shortcut kbd {
+  min-width: 0;
+  height: 23px;
+  margin-left: auto;
+  padding: 0 8px;
+  color: #b4d5c5;
+  font-size: 10px;
+}
+
+.help-copy {
+  margin: 0;
+  color: #7f888d;
+  font-size: 10px;
+  line-height: 1.65;
+}
+
+.help-copy code {
+  padding: 1px 4px;
+  font-size: 9px;
+}
+
+.toggle-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 45px;
+  cursor: pointer;
+}
+
+.toggle-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.toggle-copy strong {
+  color: #d4d9d7;
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.toggle-copy small {
+  color: #7f888d;
+  font-size: 10px;
+}
+
+.toggle-row input {
+  position: absolute;
+  right: 0;
+  z-index: 1;
+  width: 42px;
+  height: 24px;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.toggle-switch {
+  position: relative;
+  width: 42px;
+  height: 24px;
+  flex: 0 0 42px;
+  border: 1px solid #444b50;
+  border-radius: 999px;
+  background: #272c31;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.toggle-switch::after {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #90999c;
+  content: "";
+  transition: transform 140ms ease, background 140ms ease;
+}
+
+.toggle-row input:checked + .toggle-switch {
+  border-color: #6a9b83;
+  background: #315344;
+}
+
+.toggle-row input:checked + .toggle-switch::after {
+  transform: translateX(18px);
+  background: #c2f3df;
+}
+
+.toggle-row input:focus-visible + .toggle-switch {
+  outline: 2px solid #9be5ca;
+  outline-offset: 3px;
+}
+
+.capture-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: -4px;
+  padding: 10px 12px;
+  border: 1px solid #3d5d4f;
+  border-radius: 9px;
+  background: rgba(31, 48, 41, 0.96);
+  color: #add2c0;
+  box-shadow: 0 7px 20px rgba(0, 0, 0, 0.28);
+  font-size: 11px;
+  backdrop-filter: blur(10px);
+}
+
+.cancel-capture {
+  height: 29px;
+  padding: 0 10px;
+  border: 1px solid #48534e;
+  border-radius: 6px;
+  background: #28332f;
+  color: #d1ded8;
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.cancel-capture:hover {
+  background: #33443c;
+}
+
 .error {
   margin: 0;
-  font-size: 12px;
+  padding: 10px 12px;
+  border: 1px solid #6a3d3b;
+  border-radius: 8px;
+  background: #352321;
+  color: #efa093;
+  font-size: 11px;
   line-height: 1.5;
-}
-
-.hint {
-  color: #838994;
-}
-
-.error {
-  color: #e0685a;
 }
 
 .mask {
@@ -771,37 +1221,97 @@ input[type="checkbox"] {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.5);
+  padding: 20px;
+  background: rgba(5, 8, 9, 0.72);
+  backdrop-filter: blur(8px);
 }
 
 .dialog {
-  width: min(320px, calc(100% - 48px));
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 16px;
-  background: #1e2026;
-  border: 1px solid #2f333b;
-  border-radius: 10px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  align-items: flex-start;
+  gap: 11px;
+  width: min(350px, 100%);
+  padding: 22px;
+  border: 1px solid #41484d;
+  border-radius: 14px;
+  background: #20242a;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+}
+
+.dialog-mark {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid #63433b;
+  border-radius: 9px;
+  background: #362724;
+  color: #efa093;
+  font-size: 15px;
+  font-weight: 700;
 }
 
 .dialog h3 {
-  margin: 0;
-  font-size: 14px;
-  color: #dfe3ea;
+  margin: 1px 0 0;
+  color: #e9edeb;
+  font-size: 15px;
 }
 
 .dialog p {
   margin: 0;
-  font-size: 12px;
-  line-height: 1.6;
-  color: #8f97a3;
+  color: #9ca5a6;
+  font-size: 11px;
+  line-height: 1.7;
 }
 
 .dialog-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 10px;
+  gap: 8px;
+  width: 100%;
+  margin-top: 5px;
+}
+
+.confirm-delete {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid #89534a;
+  border-radius: 6px;
+  background: #633a34;
+  color: #ffe2dc;
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+@media (max-width: 800px) {
+  .settings {
+    padding: 18px;
+  }
+
+  .theme-workbench {
+    grid-template-columns: 1fr;
+  }
+
+  .preview-card {
+    min-height: 145px;
+  }
+}
+
+@media (max-width: 620px) {
+  .settings-intro {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .settings-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .theme-tile {
+    max-width: none;
+  }
 }
 </style>
