@@ -67,8 +67,8 @@ pub fn setup(app: &AppHandle, state: Arc<State>) {
         });
 
     if let Some(icon) = app.default_window_icon() {
-        // 应用图标是彩色的，别让 macOS 当模板图（模板图会被强制成单色）
-        builder = builder.icon(icon.clone()).icon_as_template(false);
+        // 应用图标是彩色的，使用原图，别让 macOS 当模板图（模板图会被强制成单色）
+        builder = builder.icon(icon.clone());
     } else {
         eprintln!("没有应用图标，托盘将使用系统默认图标");
     }
