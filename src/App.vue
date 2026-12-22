@@ -17,13 +17,16 @@ import {
   showReader,
 } from "./bridge";
 import SettingsPage from "./components/SettingsPage.vue";
-import { continueIndex, findBook } from "./bookshelf";
+import { continueIndex, filterBooks, filterChapters, findBook } from "./bookshelf";
 import { migrate } from "./theme";
 
 const tab = ref("shelf");
 const page = ref("books");
 const books = ref([]);
 const chapters = ref([]);
+const bookQuery = ref("");
+const chapterQuery = ref("");
+const tocBookUrl = ref("");
 /**
  * 最后一本读过的书，按 `bookUrl` 记 —— 不能记下标。
  *
@@ -32,10 +35,44 @@ const chapters = ref([]);
  * 就会「打开 A、收起、打开 B」轮流出现（见 ISSUE #12）。
  */
 const currentBookUrl = ref("");
-const loading = ref(false);
+const refreshing = ref(false);
+const shelfLoaded = ref(false);
+const tocLoading = ref(false);
+const shelfError = ref("");
+const tocError = ref("");
 /** 正在打开的书的 bookUrl：后端要先联网取正文，这一下不是抬手就有的 */
 const openingUrl = ref("");
-const status = ref("");
+const savingSettings = ref(false);
+
+/** 用户操作的错误需手动关闭；成功短暂显示，且不能覆盖尚未关闭的错误。 */
+const notice = ref(null);
+let noticeTimer = null;
+let noticeId = 0;
+
+function dismissNotice() {
+  notice.value = null;
+  if (noticeTimer) {
+    clearTimeout(noticeTimer);
+    noticeTimer = null;
+  }
+}
+
+function showNotice(level, message) {
+  if (!message) return;
+  if (level === "success" && notice.value?.level === "error") return;
+  if (noticeTimer) clearTimeout(noticeTimer);
+  noticeTimer = null;
+  const id = ++noticeId;
+  notice.value = { id, level, message: String(message) };
+  if (level === "error") return;
+  noticeTimer = setTimeout(() => {
+    if (notice.value?.id === id) notice.value = null;
+    noticeTimer = null;
+  }, 3200);
+}
+
+const notifyError = (message) => showNotice("error", message);
+const notifySuccess = (message) => showNotice("success", message);
 
 const config = ref(null);
 /** 设置页实例：顶栏那颗「保存」要能叫它交作业（见 `saveFromTopbar`） */
@@ -54,7 +91,17 @@ let pollTimer = null;
 let stopTick = null;
 let stopPos = null;
 let stopClosed = null;
+let stopLoad = null;
 let stopFailed = null;
+let userLoadPending = null;
+
+function markUserLoad(book, chapterIndex) {
+  userLoadPending = { bookUrl: book.bookUrl, chapterIndex, name: book.name };
+}
+
+function clearUserLoad() {
+  userLoadPending = null;
+}
 
 // 与 Rust 侧 Config::default() 同一套默认值
 const DEFAULT_CONFIG = {
@@ -82,11 +129,45 @@ const version = ref("");
 
 /** 设置页里那份表单有没有改过：顶栏的「保存」据此决定亮不亮 */
 const dirty = ref(false);
+const loading = computed(
+  () => refreshing.value || tocLoading.value || Boolean(openingUrl.value),
+);
 
 /** 当前目录属于哪本书（目录页标题旁那行小字） */
 const currentBookName = computed(
-  () => findBook(books.value, currentBookUrl.value)?.name ?? "",
+  () => findBook(books.value, tocBookUrl.value)?.name ?? "",
 );
+
+const filteredBooks = computed(() => filterBooks(books.value, bookQuery.value));
+const shelfEmptyTitle = computed(() => {
+  if (refreshing.value && !shelfLoaded.value) return "正在获取书架";
+  if (shelfError.value && !books.value.length) return "书架加载失败";
+  if (bookQuery.value.trim() && books.value.length) return "没有匹配的书";
+  return "书架还没有书";
+});
+const shelfEmptyDescription = computed(() => {
+  if (refreshing.value && !shelfLoaded.value) return "正在从服务同步书籍，请稍候。";
+  if (shelfError.value && !books.value.length) return shelfError.value;
+  if (bookQuery.value.trim() && books.value.length) return "试试其他书名、作者或关键词。";
+  if (shelfLoaded.value) return "服务端当前没有可显示的书籍，添加书籍后可以刷新书架。";
+  return "先在设置中填写服务地址，再刷新书架。";
+});
+
+const filteredChapters = computed(() =>
+  filterChapters(chapters.value, chapterQuery.value),
+);
+
+const searchPlaceholder = computed(() =>
+  page.value === "toc" ? "搜索章节标题" : "搜索书名、作者或简介",
+);
+
+const searchQuery = computed({
+  get: () => (page.value === "toc" ? chapterQuery.value : bookQuery.value),
+  set: (value) => {
+    if (page.value === "toc") chapterQuery.value = value;
+    else bookQuery.value = value;
+  },
+});
 
 async function bootstrap() {
   try {
@@ -97,40 +178,39 @@ async function bootstrap() {
   } catch {
     config.value = { ...DEFAULT_CONFIG };
   }
-  await refresh();
+  // 启动时的同步是后台工作，不打断用户，也不弹成功或失败通知。
+  await refresh(true);
 }
 
 /**
  * 拉一次书架。
  *
- * `quiet` 是收起阅读窗口后自动刷的那一次：它不写状态栏 —— 那是后台刷新，
- * 读者要看到的还是「已收起《…》」，不是「书架已更新」。
+ * `quiet` 是收起阅读窗口后自动刷的那一次：它不弹通知 —— 那是后台刷新，
+ * 读者不需要被「书架已更新」打断。
  */
 async function refresh(quiet = false) {
-  loading.value = true;
+  if (refreshing.value) return;
+  refreshing.value = true;
+  shelfError.value = "";
   try {
     const list = await getBookshelf();
     books.value = list;
+    shelfLoaded.value = true;
     await cacheBooks(list);
-    if (!quiet) status.value = "书架已更新";
+    if (!quiet) notifySuccess("书架已更新");
   } catch (e) {
-    if (!quiet) status.value = `获取书架失败: ${e}`;
+    shelfError.value = `获取书架失败：${e}`;
   } finally {
-    loading.value = false;
+    refreshing.value = false;
   }
 }
 
 /** 打开某本书：带上这本书 + 上次读到的章节与行号 */
-async function read(idx) {
-  if (idx < 0 || idx >= books.value.length) return;
-  // 认书一律用 bookUrl：远端可能刚把书架重排过，这个下标指的是眼前这份列表，
-  // 等它传到后端时可能已经指到别的书上了
-  const book = books.value[idx];
-  if (openingUrl.value) return;
+async function read(book) {
+  if (!book?.bookUrl || openingUrl.value || tocLoading.value) return;
   currentBookUrl.value = book.bookUrl;
   // 这几步都要走网络（问续读点、取正文），等的时候按钮上给个「加载中」
   openingUrl.value = book.bookUrl;
-  status.value = `正在打开《${book.name}》…`;
   try {
     await setCurrentBook(book.bookUrl);
     const point = await call("resume_point", { bookUrl: book.bookUrl }).catch(
@@ -140,6 +220,7 @@ async function read(idx) {
     const title = point?.chapterTitle || book.durChapterTitle || book.name;
     // 「阅读」不是一个开关：窗口关着就打开，开着就把这本交到开着的那一个上，
     // 不会把正在读的窗口收掉（收起是快捷键 / 托盘那一下的事，见 `handleToggle`）
+    markUserLoad(book, chapterIndex);
     await openReader({
       bookUrl: book.bookUrl,
       chapterIndex,
@@ -147,9 +228,9 @@ async function read(idx) {
       startLine: point?.startLine ?? 0,
       styleTick: styleTick.value,
     });
-    status.value = `正在阅读《${book.name}》`;
   } catch (e) {
-    status.value = `打开阅读窗口失败: ${e}`;
+    clearUserLoad();
+    notifyError(`打开阅读窗口失败: ${e}`);
   } finally {
     openingUrl.value = "";
   }
@@ -157,22 +238,23 @@ async function read(idx) {
 
 /** 目录里点某章：从该章正文最开始读起 */
 async function openChapter(chapterIndex) {
+  if (openingUrl.value) return;
   // 目录属于哪本书同样按 bookUrl 认：这份目录是打开时拉的，
   // 期间书架可能已经被重排过
-  const book = findBook(books.value, currentBookUrl.value);
+  const book = findBook(books.value, tocBookUrl.value);
   if (!book) {
-    status.value = "请先从书架打开一本书的目录";
+    notifyError("请先从书架打开一本书的目录");
     return;
   }
+  currentBookUrl.value = book.bookUrl;
   const ch = chapters.value[chapterIndex];
   // 目录下标就是 getBookContent 的 index，不能因为空标题重新编号
-  const title = ch?.title || `第${chapterIndex + 1}章`;
-  page.value = "books";
+  const title = ch?.title || `第 ${chapterIndex + 1} 章`;
   // 后端要联网取这一章的正文，等的时候目录上给个「加载中」
   openingUrl.value = book.bookUrl;
-  status.value = `正在打开《${book.name}》…`;
   try {
     // 从目录进是按章节读，阅读窗口开着就带上新样式一起刷新
+    markUserLoad(book, chapterIndex);
     await openReader({
       bookUrl: book.bookUrl,
       chapterIndex,
@@ -180,27 +262,36 @@ async function openChapter(chapterIndex) {
       startLine: 0,
       styleTick: styleTick.value,
     });
-    status.value = `正在阅读《${book.name}》`;
   } catch (e) {
-    status.value = `打开阅读窗口失败: ${e}`;
+    clearUserLoad();
+    notifyError(`打开阅读窗口失败: ${e}`);
   } finally {
     openingUrl.value = "";
   }
 }
 
-async function openToc(idx) {
-  currentBookUrl.value = books.value[idx].bookUrl;
-  await setCurrentBook(books.value[idx].bookUrl);
+async function openToc(book) {
+  if (!book?.bookUrl || openingUrl.value || tocLoading.value) return;
+  tocBookUrl.value = book.bookUrl;
   page.value = "toc";
-  loading.value = true;
+  searchQuery.value = "";
+  tocLoading.value = true;
+  tocError.value = "";
+  chapters.value = [];
   try {
-    chapters.value = await getChapterList(books.value[idx].bookUrl);
+    chapters.value = await getChapterList(book.bookUrl);
   } catch (e) {
-    status.value = `获取目录失败: ${e}`;
+    tocError.value = `获取目录失败：${e}`;
+    notifyError(tocError.value);
     chapters.value = [];
   } finally {
-    loading.value = false;
+    tocLoading.value = false;
   }
+}
+
+async function retryToc() {
+  const book = findBook(books.value, tocBookUrl.value);
+  if (book) await openToc(book);
 }
 
 /**
@@ -212,16 +303,16 @@ async function openToc(idx) {
  */
 async function continueReading() {
   if (await showReader().catch(() => false)) {
-    status.value = "已呼出阅读窗口";
+    notifySuccess("已呼出阅读窗口");
     return;
   }
   if (!books.value.length) {
-    status.value = "书架还没加载出来";
+    notifyError("书架还没加载出来");
     return;
   }
   // 认书只认 bookUrl，下标只在眼前这份列表里临时算一下。
   // 记住的下标会在书架被重排后指到别的书上 —— 那正是「两本书轮流出现」的来源
-  await read(continueIndex(books.value, currentBookUrl.value));
+  await read(books.value[continueIndex(books.value, currentBookUrl.value)]);
 }
 
 async function handleToggle(name) {
@@ -264,23 +355,27 @@ async function saveSettings(next) {
     // 递增标记 + 重新呼出一次，阅读窗口收到就原地重排
     styleTick.value += 1;
     await refreshReaderStyle(styleTick.value).catch(() => {});
-    status.value = `设置已保存并已应用；快捷键已生效：${config.value.hotkey}`;
+    dismissNotice();
+    notifySuccess("保存成功");
     return "";
   } catch (e) {
     const msg = String(e);
-    status.value = msg;
     return msg;
   }
 }
 
 /**
  * 顶栏那颗「保存」：让设置页走它自己那一套校验（颜色、快捷键冲突），
- * 校验过了再交给 `saveSettings`。校验没过就把那句话留在状态栏 ——
+ * 校验过了再交给 `saveSettings`。校验失败也要在顶栏附近弹出强提醒，
  * 顶栏离设置页远，光在那儿标红读者看不见。
  */
 async function saveFromTopbar() {
   const message = await settingsRef.value?.submit();
-  if (message) status.value = message;
+  if (message) notifyError(message);
+}
+
+function setSavingSettings(saving) {
+  savingSettings.value = saving;
 }
 
 onMounted(async () => {
@@ -311,9 +406,23 @@ onMounted(async () => {
   stopClosed = await on("reader://closed", () => {
     refresh(true);
   });
-  // 窗口是立刻叫出来的、正文在后台取：取不到由后端回头说一声，写进状态栏
+  stopLoad = await on("reader://load", (event) => {
+    const payload = event.payload;
+    if (
+      userLoadPending &&
+      payload?.bookUrl === userLoadPending.bookUrl &&
+      Number(payload?.chapterIndex) === Number(userLoadPending.chapterIndex)
+    ) {
+      const pending = userLoadPending;
+      clearUserLoad();
+      notifySuccess(`正在阅读《${pending.name || "这本书"}》`);
+    }
+  });
   stopFailed = await on("reader://failed", (event) => {
-    status.value = String(event.payload ?? "取正文失败");
+    if (!userLoadPending) return;
+    const pending = userLoadPending;
+    clearUserLoad();
+    notifyError(`打开《${pending.name || "这本书"}》失败：${String(event.payload ?? "取正文失败")}`);
   });
 });
 
@@ -321,8 +430,10 @@ onUnmounted(() => {
   stopTick?.();
   stopPos?.();
   stopClosed?.();
+  stopLoad?.();
   stopFailed?.();
   if (pollTimer) clearInterval(pollTimer);
+  if (noticeTimer) clearTimeout(noticeTimer);
 });
 </script>
 
@@ -365,34 +476,65 @@ onUnmounted(() => {
       <header class="topbar">
         <h1>{{ tab === "shelf" ? (page === "toc" ? "章节目录" : "我的书架") : "设置" }}</h1>
         <p v-if="tab === 'shelf'" class="crumb">
-          {{ page === "books" ? `${books.length} 本书` : currentBookName }}
+          {{
+            page === "books"
+              ? `${filteredBooks.length} / ${books.length} 本书`
+              : `${currentBookName} · ${filteredChapters.length} / ${chapters.length} 章`
+          }}
         </p>
+        <div v-if="tab === 'shelf'" class="search-box" role="search" aria-label="书架和目录搜索">
+          <span aria-hidden="true">⌕</span>
+          <input
+            v-model="searchQuery"
+            type="search"
+            :placeholder="searchPlaceholder"
+            :aria-label="searchPlaceholder"
+            spellcheck="false"
+          />
+          <button
+            v-if="searchQuery"
+            class="clear-search"
+            type="button"
+            aria-label="清除搜索"
+            title="清除搜索"
+            @click="searchQuery = ''"
+          >
+            ×
+          </button>
+        </div>
         <span class="grow" />
         <!-- 书架的右上角：刷新书架；设置的右上角：保存 -->
         <button
           v-if="tab === 'shelf'"
           class="top-action"
-          :disabled="loading"
+          :disabled="refreshing"
           @click="refresh()"
         >
-          {{ loading ? "刷新中…" : "刷新书架" }}
+          {{ refreshing ? "刷新中…" : "刷新书架" }}
         </button>
         <button
           v-else
           class="top-action primary"
           :class="{ armed: dirty }"
+          :disabled="savingSettings"
           @click="saveFromTopbar"
         >
-          保存
+          <span v-if="savingSettings" class="spinner" aria-hidden="true" />
+          {{ savingSettings ? "保存中…" : "保存" }}
         </button>
       </header>
 
       <main
-        v-if="tab === 'shelf'"
+        v-show="tab === 'shelf'"
         :class="['content', page === 'toc' ? 'toc-page' : 'shelf-page']"
+        :aria-hidden="tab !== 'shelf'"
       >
         <template v-if="page === 'books'">
-          <article v-for="(book, i) in books" :key="book.bookUrl || i" class="book">
+          <div v-if="shelfError && books.length" class="inline-alert" role="alert">
+            <span>{{ shelfError }}，以下为上次加载的书架。</span>
+            <button type="button" @click="refresh()">重试</button>
+          </div>
+          <article v-for="(book, i) in filteredBooks" :key="book.bookUrl || i" class="book">
             <div class="cover" aria-hidden="true">
               {{ (book.name || "?").slice(0, 1) }}
             </div>
@@ -400,17 +542,18 @@ onUnmounted(() => {
               <h3>{{ book.name }}</h3>
               <p class="meta">{{ book.author }}</p>
               <p class="progress">
-                <span>读至 {{ book.durChapterIndex }} 章</span>
-                <span class="sep">·</span>
-                <span class="ell">{{ book.durChapterTitle }}</span>
+                <span>读至</span>
+                <span class="ell">
+                  {{ book.durChapterTitle || `第 ${Number(book.durChapterIndex || 0) + 1} 章` }}
+                </span>
               </p>
-              <p class="intro">{{ book.intro }}</p>
+              <p class="intro" :title="book.intro">{{ book.intro || "暂无简介" }}</p>
             </div>
             <div class="ops">
               <button
                 class="primary"
-                :disabled="openingUrl !== ''"
-                @click="read(i)"
+                :disabled="openingUrl !== '' || tocLoading"
+                @click="read(book)"
               >
                 <span
                   v-if="openingUrl === book.bookUrl"
@@ -419,14 +562,23 @@ onUnmounted(() => {
                 />
                 {{ openingUrl === book.bookUrl ? "加载中…" : "阅读" }}
               </button>
-              <button class="plain" @click="openToc(i)">查看目录</button>
+              <button
+                class="plain"
+                :disabled="openingUrl !== '' || tocLoading"
+                @click="openToc(book)"
+              >
+                {{ tocLoading && currentBookUrl === book.bookUrl ? "加载目录…" : "查看目录" }}
+              </button>
             </div>
           </article>
-          <div v-if="!books.length" class="empty" role="status">
-            <span :class="['empty-mark', { spinning: loading }]" aria-hidden="true">{{ loading ? "↻" : "书" }}</span>
-            <h2>{{ loading ? "正在获取书架" : "书架还没有书" }}</h2>
-            <p>{{ loading ? "正在从服务同步书籍，请稍候。" : "先在设置中填写服务地址，再刷新书架。" }}</p>
-            <button v-if="!loading" class="empty-action" @click="tab = 'settings'">前往设置 <span aria-hidden="true">→</span></button>
+          <div v-if="!filteredBooks.length" class="empty" role="status">
+            <span :class="['empty-mark', { spinning: refreshing }]" aria-hidden="true">{{ refreshing ? "↻" : (searchQuery ? "⌕" : "书") }}</span>
+            <h2>{{ shelfEmptyTitle }}</h2>
+            <p>{{ shelfEmptyDescription }}</p>
+            <button v-if="shelfError && !books.length" class="empty-action" @click="refresh()">重试 <span aria-hidden="true">↻</span></button>
+            <button v-else-if="searchQuery && books.length" class="empty-action" @click="searchQuery = ''">清除搜索 <span aria-hidden="true">×</span></button>
+            <button v-else-if="shelfLoaded" class="empty-action" @click="refresh()">刷新书架 <span aria-hidden="true">↻</span></button>
+            <button v-else-if="!loading" class="empty-action" @click="tab = 'settings'">前往设置 <span aria-hidden="true">→</span></button>
           </div>
         </template>
 
@@ -435,36 +587,56 @@ onUnmounted(() => {
             <button class="plain" @click="page = 'books'">← 返回书架</button>
             <strong>目录</strong>
             <span class="grow" />
-            <span class="crumb">{{ chapters.length }} 章</span>
+            <span class="crumb">{{ filteredChapters.length }} / {{ chapters.length }} 章</span>
           </div>
           <ul class="toc">
-            <li v-for="(ch, i) in chapters" :key="i">
-              <button class="chapter-row" @click="openChapter(i)">
-                <span class="no">{{ i + 1 }}</span>
-                <span class="t">{{ ch.title || ('第 ' + (i + 1) + ' 章') }}</span>
+            <li v-for="ch in filteredChapters" :key="ch.url || chapters.indexOf(ch)">
+              <button
+                class="chapter-row"
+                :disabled="openingUrl !== ''"
+                @click="openChapter(chapters.indexOf(ch))"
+              >
+                <span class="no">{{ chapters.indexOf(ch) + 1 }}</span>
+                <span class="t" :title="ch.title || `第 ${chapters.indexOf(ch) + 1} 章`">
+                  {{ ch.title || ('第 ' + (chapters.indexOf(ch) + 1) + ' 章') }}
+                </span>
                 <span class="chapter-arrow" aria-hidden="true">→</span>
               </button>
             </li>
           </ul>
-          <div v-if="!chapters.length" class="empty" role="status">
-            <span class="empty-mark" aria-hidden="true">▤</span>
-            <h2>{{ loading ? '正在获取目录' : '暂无目录' }}</h2>
-            <p>{{ loading ? '正在同步章节信息，请稍候。' : '这本书目前没有可显示的章节。' }}</p>
+          <div v-if="!filteredChapters.length" class="empty" role="status">
+            <span :class="['empty-mark', { spinning: tocLoading }]" aria-hidden="true">{{ tocLoading ? "↻" : "▤" }}</span>
+            <h2>{{ tocLoading ? '正在获取目录' : tocError ? '目录加载失败' : searchQuery && chapters.length ? '没有匹配的章节' : '暂无目录' }}</h2>
+            <p>{{ tocLoading ? '正在同步章节信息，请稍候。' : tocError || (searchQuery && chapters.length ? '试试其他章节关键词。' : '这本书目前没有可显示的章节。') }}</p>
+            <button v-if="tocError" class="empty-action" @click="retryToc()">重试 <span aria-hidden="true">↻</span></button>
+            <button v-else-if="searchQuery && chapters.length" class="empty-action" @click="searchQuery = ''">清除搜索 <span aria-hidden="true">×</span></button>
           </div>
         </template>
       </main>
 
       <SettingsPage
-        v-else
+        v-if="config"
+        v-show="tab === 'settings'"
         ref="settingsRef"
+        :aria-hidden="tab !== 'settings'"
         :config="config"
         :on-save="saveSettings"
         @dirty="dirty = $event"
+        @saving="setSavingSettings"
+        @error="notifyError"
       />
 
-      <footer class="statusbar" role="status">
-        <span :class="['status', { busy: loading }]">{{ status || "就绪" }}</span>
-      </footer>
+      <div
+        v-if="notice"
+        :key="notice.id"
+        :class="['notice', `notice-${notice.level}`]"
+        :role="notice.level === 'error' ? 'alert' : 'status'"
+        :aria-live="notice.level === 'error' ? 'assertive' : 'polite'"
+      >
+        <span class="notice-mark" aria-hidden="true">{{ notice.level === "error" ? "!" : "✓" }}</span>
+        <span class="notice-copy">{{ notice.message }}</span>
+        <button class="notice-close" type="button" aria-label="关闭通知" @click="dismissNotice">×</button>
+      </div>
     </div>
   </div>
 </template>
@@ -614,6 +786,7 @@ onUnmounted(() => {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  position: relative;
 }
 
 .topbar {
@@ -644,6 +817,75 @@ onUnmounted(() => {
   text-overflow: ellipsis;
 }
 
+.search-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: min(280px, 30vw);
+  min-width: 150px;
+  height: 36px;
+  padding: 0 9px;
+  border: 1px solid #343d40;
+  border-radius: 8px;
+  background: #171c1f;
+  color: #87948f;
+  transition: border-color 140ms ease, box-shadow 140ms ease, background 140ms ease;
+}
+
+.search-box:focus-within {
+  border-color: #6d9b87;
+  background: #1c2325;
+  box-shadow: 0 0 0 3px rgba(117, 176, 151, 0.1);
+}
+
+.search-box > span {
+  flex: 0 0 auto;
+  font-size: 19px;
+  line-height: 1;
+}
+
+.search-box input {
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #e0e6e2;
+  font: inherit;
+  font-size: 11px;
+}
+
+.search-box input::placeholder {
+  color: #78847f;
+}
+
+.search-box input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.clear-search {
+  display: grid;
+  place-items: center;
+  flex: 0 0 21px;
+  width: 21px;
+  height: 21px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #2b3535;
+  color: #b5c3bc;
+  font: inherit;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.clear-search:hover {
+  background: #3a4845;
+  color: #eff8f3;
+}
+
 .grow {
   flex: 1;
 }
@@ -671,6 +913,15 @@ onUnmounted(() => {
 .top-action {
   flex-shrink: 0;
   min-width: 100px;
+}
+
+.top-action:disabled {
+  border-color: #35403e;
+  background: #202625;
+  color: #728079;
+  opacity: 1;
+  cursor: default;
+  box-shadow: none;
 }
 
 .top-action:hover:not(:disabled),
@@ -714,6 +965,42 @@ button:disabled {
   background:
     radial-gradient(ellipse at 93% 0%, rgba(96, 148, 126, 0.07), transparent 36%),
     var(--app-bg);
+}
+
+.content[aria-hidden="true"],
+.settings[aria-hidden="true"] {
+  pointer-events: none;
+}
+
+.inline-alert {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid #684640;
+  border-radius: 9px;
+  background: #302321;
+  color: #e5b6a8;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.inline-alert button {
+  flex: 0 0 auto;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid #79554c;
+  border-radius: 6px;
+  background: #412c28;
+  color: #f0d0c7;
+  font: inherit;
+  cursor: pointer;
+}
+
+.inline-alert button:hover {
+  background: #52362f;
 }
 
 .shelf-page {
@@ -935,6 +1222,11 @@ button:disabled {
   background: #25322c;
 }
 
+.chapter-row:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
 .toc .no {
   display: grid;
   place-items: center;
@@ -1008,35 +1300,86 @@ button:disabled {
   margin-top: 4px;
 }
 
-.statusbar {
+.notice {
+  position: absolute;
+  top: 92px;
+  right: 24px;
+  z-index: 10;
   display: flex;
-  flex: 0 0 32px;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  padding: 0 23px;
-  border-top: 1px solid var(--app-line);
-  background: #191e21;
+  align-items: flex-start;
+  gap: 10px;
+  width: min(390px, calc(100% - 48px));
+  padding: 12px 13px;
+  border-radius: 10px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.28);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
-.statusbar::before {
-  flex: 0 0 6px;
-  height: 6px;
+.notice-error {
+  border: 1px solid #b76557;
+  background: #402522;
+  color: #ffd9d0;
+  font-weight: 600;
+  box-shadow: 0 0 0 3px rgba(214, 103, 84, 0.14), 0 14px 34px rgba(0, 0, 0, 0.34);
+}
+
+.notice-success {
+  border: 1px solid #496957;
+  background: #24332d;
+  color: #b9d4c4;
+  opacity: 0.92;
+}
+
+.notice-mark {
+  display: grid;
+  flex: 0 0 20px;
+  place-items: center;
+  width: 20px;
+  height: 20px;
   border-radius: 50%;
-  background: #9bbbaa;
-  content: "";
+  font-size: 12px;
+  font-weight: 750;
+  line-height: 1;
 }
 
-.status {
-  overflow: hidden;
-  color: #a5b4ac;
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.notice-error .notice-mark {
+  background: #d66d5c;
+  color: #2d1714;
 }
 
-.status.busy {
-  color: #d8b46a;
+.notice-success .notice-mark {
+  background: #668c76;
+  color: #17271f;
+}
+
+.notice-copy {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.notice-close {
+  display: grid;
+  flex: 0 0 20px;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin: -2px -4px 0 auto;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: currentColor;
+  font: inherit;
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.75;
+}
+
+.notice-close:hover {
+  background: rgba(255, 255, 255, 0.12);
+  opacity: 1;
 }
 
 @media (min-width: 1400px) {
@@ -1108,6 +1451,13 @@ button:disabled {
     font-size: 17px;
   }
 
+  .topbar > .crumb {
+    overflow: hidden;
+    min-width: 0;
+    max-width: 45%;
+    text-overflow: ellipsis;
+  }
+
   .top-action {
     min-width: 0;
     min-height: 33px;
@@ -1115,8 +1465,23 @@ button:disabled {
     font-size: 11px;
   }
 
+  .search-box {
+    order: 5;
+    flex: 1 1 100%;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .topbar .grow {
+    display: none;
+  }
+
   .toc-head {
     flex-wrap: wrap;
+  }
+
+  .toc-head > .grow {
+    display: none;
   }
 }
 

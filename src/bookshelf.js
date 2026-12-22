@@ -16,6 +16,26 @@ export function findBook(books, bookUrl) {
   return idx < 0 ? null : books[idx];
 }
 
+/** 按可见书目内容筛选；空关键词保留原数组，供书架与搜索框共用。 */
+export function filterBooks(books, query) {
+  const needle = String(query ?? "").trim().toLocaleLowerCase();
+  if (!needle) return books;
+  return books.filter((book) =>
+    [book.name, book.author, book.intro, book.durChapterTitle]
+      .filter(Boolean)
+      .some((value) => String(value).toLocaleLowerCase().includes(needle)),
+  );
+}
+
+/** 目录搜索只查标题，保留章节原始位置，调用方不要重排章节下标。 */
+export function filterChapters(chapters, query) {
+  const needle = String(query ?? "").trim().toLocaleLowerCase();
+  if (!needle) return chapters;
+  return chapters.filter((chapter) =>
+    String(chapter.title ?? "").toLocaleLowerCase().includes(needle),
+  );
+}
+
 /**
  * 快捷键 / 托盘续读该打开哪本书的下标。
  *

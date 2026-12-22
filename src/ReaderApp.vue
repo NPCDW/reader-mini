@@ -1127,7 +1127,7 @@ watch(
   flex: 0 0 24px;
   height: 24px;
   /* 正文高度裁到整行倍数后，100vh 里难免剩一点零头：吸到窗口底部，
-     状态栏位置就不跟着正文高度晃 */
+     页脚位置就不跟着正文高度晃 */
   margin-top: auto;
 }
 
@@ -1205,14 +1205,20 @@ watch(
 /* 取内容失败：浮在底部，别挡着读者已经在看的那几行 */
 .error {
   position: absolute;
-  right: 0;
-  bottom: 30px;
-  left: 0;
+  right: 10px;
+  bottom: 34px;
+  left: 10px;
   z-index: 3;
   margin: 0;
-  padding: 0 12px;
+  padding: 8px 10px;
+  border: 1px solid #b76557;
+  border-radius: 7px;
+  background: rgba(64, 37, 34, 0.96);
+  color: #ffd9d0;
   font-size: 12px;
+  font-weight: 600;
+  line-height: 1.45;
   text-align: center;
-  opacity: 0.7;
+  box-shadow: 0 5px 16px rgba(0, 0, 0, 0.28);
 }
 </style>

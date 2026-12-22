@@ -1,5 +1,5 @@
 <script setup>
-import { computed, reactive, ref, watch } from "vue";
+import { computed, nextTick, reactive, ref, watch } from "vue";
 import { hasModifier, isSingleKeySpec, keyFromEvent, normalizeSpec, specFromEvent } from "../keys";
 import { newThemeId, normalizeTheme, themePatch, THEME_DEFAULTS } from "../theme";
 
@@ -10,7 +10,7 @@ const props = defineProps({
   onSave: { type: Function, required: true },
 });
 
-const emit = defineEmits(["dirty"]);
+const emit = defineEmits(["dirty", "saving", "error"]);
 
 // 与 Rust 侧 Config::default() 同一套默认值：回退到默认时不能回退成另一套
 const DEFAULTS = {
@@ -56,6 +56,9 @@ const activeId = ref("");
 const capturing = ref("");
 let captureHeldKey = "";
 const hotkeyError = ref("");
+const saving = ref(false);
+const savedDraft = ref("");
+let automaticFields = null;
 /** 正要删的那一套主题的 id：非空时确认框亮着 */
 const pendingRemoveId = ref("");
 
@@ -75,8 +78,13 @@ function swatchStyle(theme) {
 }
 
 /** 改了主题里的一项：写回草稿，并让顶栏那颗「保存」亮起来 */
+function draftSnapshot() {
+  return JSON.stringify({ form, themes: themes.value, activeId: activeId.value });
+}
+
 function touch() {
-  emit("dirty", true);
+  hotkeyError.value = "";
+  emit("dirty", draftSnapshot() !== savedDraft.value);
 }
 
 function updateTheme(key, value) {
@@ -86,8 +94,16 @@ function updateTheme(key, value) {
 }
 
 function selectTheme(id) {
+  if (id === activeId.value) return;
   activeId.value = id;
   touch();
+}
+
+function nextThemeName() {
+  const used = new Set(themes.value.map((theme) => theme.name.trim()));
+  let index = 1;
+  while (used.has(`主题 ${index}`)) index += 1;
+  return `主题 ${index}`;
 }
 
 /**
@@ -96,9 +112,10 @@ function selectTheme(id) {
  */
 function addTheme() {
   const base = activeTheme.value ?? THEME_DEFAULTS;
+  const name = nextThemeName();
   const theme = normalizeTheme(
-    { ...base, id: newThemeId(), name: `主题 ${themes.value.length + 1}` },
-    `主题 ${themes.value.length + 1}`,
+    { ...base, id: newThemeId(), name },
+    name,
   );
   themes.value.push(theme);
   activeId.value = theme.id;
@@ -149,7 +166,8 @@ const pendingRemoveName = computed(
 watch(
   () => props.config,
   (c) => {
-    if (!c) return;
+    // 自动保存只更新对应设置，不能用返回的配置覆盖其他尚未保存的草稿。
+    if (!c || automaticFields) return;
     form.baseUrl = c.baseUrl ?? DEFAULTS.baseUrl;
     form.keyHide = c.keyHide || DEFAULTS.keyHide;
     form.keyNext = c.keyNext || DEFAULTS.keyNext;
@@ -163,13 +181,17 @@ watch(
     if (!themes.value.length) themes.value.push(normalizeTheme({ id: "default" }));
     const wanted = themes.value.some((t) => t.id === c.readThemeId);
     activeId.value = wanted ? c.readThemeId : themes.value[0].id;
+    savedDraft.value = draftSnapshot();
     emit("dirty", false);
   },
   { immediate: true, deep: true },
 );
 
+watch(draftSnapshot, touch, { flush: "sync" });
+
 /** 点一下进入录制：阅读键只记第一个按键，全局快捷键继续等组合键。 */
 function startCapture(name) {
+  if (saving.value && name) return;
   capturing.value = name;
   captureHeldKey = "";
   hotkeyError.value = "";
@@ -182,13 +204,14 @@ function captureKey(event, name) {
     return;
   }
   event.preventDefault();
-  if (event.repeat) return;
+  if (event.repeat || saving.value) return;
   const spec = name === "hotkey" ? specFromEvent(event) : keyFromEvent(event);
   if (!spec) return; // 全局快捷键只按了修饰键，继续等
   form[name] = spec;
   capturing.value = "";
   captureHeldKey = event.code || event.key;
   touch();
+  return saveAutomatically(name);
 }
 
 function releaseCaptureKey(event) {
@@ -198,87 +221,166 @@ function releaseCaptureKey(event) {
   captureHeldKey = "";
 }
 
-/** 快捷键至少要有一个修饰键，否则会把整个键盘都吃掉 */
-async function save() {
+function validateHotkey() {
+  // 全局快捷键至少要有一个修饰键，否则会把整个键盘都吃掉。
   if (!hasModifier(form.hotkey)) {
-    hotkeyError.value = "全局快捷键需要至少一个修饰键（如 Ctrl / Alt）";
-    return;
+    return "全局快捷键需要至少一个修饰键（如 Ctrl / Alt）";
   }
+  return "";
+}
+
+function validateReadingKeys() {
   // 修饰键本身也能当阅读键，但不能保存成多个键的组合。
   for (const slot of KEY_SLOTS) {
     if (!isSingleKeySpec(form[slot.name])) {
-      hotkeyError.value = `阅读快捷键「${slot.label}」只能设置一个按键，请重新录制`;
-      return;
+      return `阅读快捷键「${slot.label}」只能设置一个按键，请重新录制`;
     }
   }
   // 三个键不能重：先统一写法，Escape / Esc、a / A 都算同一个键。
   const picked = KEY_SLOTS.map((s) => normalizeSpec(form[s.name]));
   if (new Set(picked).size !== picked.length) {
-    hotkeyError.value = "阅读快捷键三个不能设成同一个键";
-    return;
+    return "阅读快捷键三个不能设成同一个键";
   }
+  return "";
+}
+
+async function saveAutomatically(name) {
+  if (saving.value) return "";
+  const error = name === "closeOnBlur" ? ""
+    : name === "hotkey" ? validateHotkey() : validateReadingKeys();
+  if (error) {
+    hotkeyError.value = error;
+    emit("error", error);
+    return error;
+  }
+  const next = name === "closeOnBlur" ? { closeOnBlur: form.closeOnBlur === true }
+    : name === "hotkey" ? { hotkey: normalizeSpec(form.hotkey) }
+    : Object.fromEntries(KEY_SLOTS.map(({ name }) => [name, normalizeSpec(form[name])]));
+  const message = await persist(next, true);
+  if (message) emit("error", message);
+  return message;
+}
+
+async function save() {
+  if (saving.value) return "";
+  hotkeyError.value = validateHotkey() || validateReadingKeys();
+  if (hotkeyError.value) return hotkeyError.value;
   if (!themes.value.length) {
     hotkeyError.value = "至少留一套字体主题";
-    return;
+    return hotkeyError.value;
   }
   // 名字不能空也不能重：圆圈底下就那一行字，两套同名读者分不出点的是哪套
   const names = themes.value.map((t) => t.name.trim());
   if (names.some((n) => !n)) {
     hotkeyError.value = "字体主题要有名字";
-    return;
+    return hotkeyError.value;
   }
   if (new Set(names).size !== names.length) {
     hotkeyError.value = "字体主题不要重名";
-    return;
+    return hotkeyError.value;
+  }
+  if (!form.baseUrl.trim()) {
+    hotkeyError.value = "请填写书源服务地址";
+    return hotkeyError.value;
+  }
+  try {
+    const address = new URL(form.baseUrl.trim());
+    if (!["http:", "https:"].includes(address.protocol) || !address.hostname) throw new Error();
+  } catch {
+    hotkeyError.value = "服务地址须以 http:// 或 https:// 开头，如 http://127.0.0.1:1122";
+    return hotkeyError.value;
   }
   // 每一套都要查，不只当前这套：存下去的是整份主题列表
   for (const theme of themes.value) {
     const name = theme.name.trim();
+    if (!Number.isInteger(Number(theme.fontSize)) || theme.fontSize < 8 || theme.fontSize > 72) {
+      hotkeyError.value = `主题「${name}」的字号需在 8 至 72 之间`;
+      return hotkeyError.value;
+    }
+    if (!Number.isFinite(Number(theme.lineHeight)) || theme.lineHeight < 1 || theme.lineHeight > 3) {
+      hotkeyError.value = `主题「${name}」的行高需在 1 至 3 之间`;
+      return hotkeyError.value;
+    }
     if (
-      !/#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(theme.bg.trim()) ||
-      !/#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(theme.fg.trim())
+      !/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(theme.bg.trim()) ||
+      !/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(theme.fg.trim())
     ) {
       hotkeyError.value = `主题「${name}」的颜色要写成十六进制，如 #181818`;
-      return;
+      return hotkeyError.value;
     }
   }
   // 存下去的是整理过的那份：名字去了空白、缺项按默认补齐
   const savedThemes = themes.value.map((t) =>
     normalizeTheme({ ...t, name: t.name.trim() }),
   );
-  const message = await props.onSave({
-    baseUrl: form.baseUrl.trim(),
-    themes: savedThemes,
-    readThemeId: savedThemes.some((t) => t.id === activeId.value)
-      ? activeId.value
-      : savedThemes[0].id,
-    // 正在用的那一套照旧摊到那几个字段上：阅读窗口从配置里读的就是它们，
-    // 主题是给设置页看的组织方式
-    ...themePatch(
-      savedThemes.find((t) => t.id === activeId.value) ?? savedThemes[0],
-    ),
-    // 存之前统一写法：`Escape` -> `Esc`、字母转大写，落盘的串是规范的那一种
-    keyHide: normalizeSpec(form.keyHide) || DEFAULTS.keyHide,
-    keyNext: normalizeSpec(form.keyNext) || DEFAULTS.keyNext,
-    keyPrev: normalizeSpec(form.keyPrev) || DEFAULTS.keyPrev,
-    hotkey: normalizeSpec(form.hotkey) || DEFAULTS.hotkey,
-    closeOnBlur: form.closeOnBlur === true,
+  return persist({
+      baseUrl: form.baseUrl.trim(),
+      themes: savedThemes,
+      readThemeId: savedThemes.some((t) => t.id === activeId.value)
+        ? activeId.value
+        : savedThemes[0].id,
+      // 正在用的那一套照旧摊到那几个字段上：阅读窗口从配置里读的就是它们，
+      // 主题是给设置页看的组织方式
+      ...themePatch(
+        savedThemes.find((t) => t.id === activeId.value) ?? savedThemes[0],
+      ),
+      // 存之前统一写法：`Escape` -> `Esc`、字母转大写，落盘的串是规范的那一种
+      keyHide: normalizeSpec(form.keyHide) || DEFAULTS.keyHide,
+      keyNext: normalizeSpec(form.keyNext) || DEFAULTS.keyNext,
+      keyPrev: normalizeSpec(form.keyPrev) || DEFAULTS.keyPrev,
+      hotkey: normalizeSpec(form.hotkey) || DEFAULTS.hotkey,
+      closeOnBlur: form.closeOnBlur === true,
   });
-  hotkeyError.value = message ? String(message) : "";
-  if (!message) emit("dirty", false);
+}
+
+async function persist(next, automatic = false) {
+  automaticFields = automatic ? Object.keys(next) : null;
+  saving.value = true;
+  emit("saving", true);
+  try {
+    const message = await props.onSave(next);
+    // 等父组件回传配置的 watcher 执行完，再结束自动保存状态。
+    await nextTick();
+    hotkeyError.value = message ? String(message) : "";
+    if (!message) {
+      if (automatic) {
+        const saved = JSON.parse(savedDraft.value);
+        for (const field of automaticFields) {
+          form[field] = next[field];
+          saved.form[field] = next[field];
+        }
+        savedDraft.value = JSON.stringify(saved);
+      } else {
+        savedDraft.value = draftSnapshot();
+      }
+      emit("dirty", draftSnapshot() !== savedDraft.value);
+    }
+    return message ? String(message) : "";
+  } catch (e) {
+    hotkeyError.value = String(e);
+    return String(e);
+  } finally {
+    automaticFields = null;
+    saving.value = false;
+    emit("saving", false);
+  }
 }
 
 /**
  * 顶栏那颗「保存」按的就是这里。
  *
- * 走同一套校验与同一个 `onSave`，返回值是给状态栏的那句话（成功是空串）——
+ * 走同一套校验与同一个 `onSave`，返回值交给主窗口的通知层（成功是空串）——
  * 保存这件事只留一条路，顶栏与页内那颗按钮不会给出不一样的结论。
  */
 defineExpose({ submit: save });
 </script>
 
 <template>
-  <div class="settings">
+  <div
+    class="settings"
+    :aria-busy="saving"
+    @keydown.esc="pendingRemoveId && (pendingRemoveId = '')"
+  >
     <div class="settings-intro">
       <div>
         <span class="eyebrow">READER PREFERENCES</span>
@@ -395,6 +497,7 @@ defineExpose({ submit: save });
                   type="number"
                   min="8"
                   max="72"
+                  step="1"
                   @input="updateTheme('fontSize', Number($event.target.value))"
                 />
               </label>
@@ -405,6 +508,7 @@ defineExpose({ submit: save });
                   type="number"
                   step="0.1"
                   min="1"
+                  max="3"
                   @input="updateTheme('lineHeight', Number($event.target.value))"
                 />
               </label>
@@ -446,7 +550,12 @@ defineExpose({ submit: save });
         </div>
         <label class="field">
           <span>服务地址 <code>baseUrl</code></span>
-          <input v-model="form.baseUrl" type="text" spellcheck="false" />
+          <input
+            v-model="form.baseUrl"
+            type="text"
+            spellcheck="false"
+            placeholder="http://127.0.0.1:1122"
+          />
         </label>
       </section>
 
@@ -455,7 +564,7 @@ defineExpose({ submit: save });
           <div class="section-icon" aria-hidden="true">⌨</div>
           <div class="section-title">
             <h3>阅读快捷键</h3>
-            <p>单键控制阅读窗口。</p>
+            <p>单键控制阅读窗口，录制完成后自动保存。</p>
           </div>
         </div>
         <div class="shortcut-list">
@@ -463,10 +572,13 @@ defineExpose({ submit: save });
             <span>{{ slot.label }}</span>
             <button
               :class="['capture', { on: capturing === slot.name }]"
+              type="button"
+              :aria-pressed="capturing === slot.name"
+              :disabled="saving"
               @click="startCapture(slot.name)"
               @keydown="captureKey($event, slot.name)"
               @keyup="releaseCaptureKey"
-              @blur="captureHeldKey = ''"
+              @blur="capturing = ''; captureHeldKey = ''"
             >
               <span>{{ capturing === slot.name ? "请按下按键…" : form[slot.name] || "点击这里，再按下按键" }}</span>
               <kbd aria-hidden="true" />
@@ -485,17 +597,20 @@ defineExpose({ submit: save });
           <div class="section-icon" aria-hidden="true">⌘</div>
           <div class="section-title">
             <h3>全局快捷键</h3>
-            <p>从其他窗口呼出或收起阅读页。</p>
+            <p>从其他窗口呼出或收起阅读页，录制完成后自动保存。</p>
           </div>
         </div>
         <label class="field">
-          <span>呼出 / 收起阅读窗口（保存后立即生效）</span>
+          <span>呼出 / 收起阅读窗口（自动保存并生效）</span>
           <button
             :class="['capture global-capture', { on: capturing === 'hotkey' }]"
+            type="button"
+            :aria-pressed="capturing === 'hotkey'"
+            :disabled="saving"
             @click="startCapture('hotkey')"
             @keydown="captureKey($event, 'hotkey')"
             @keyup="releaseCaptureKey"
-            @blur="captureHeldKey = ''"
+            @blur="capturing = ''; captureHeldKey = ''"
           >
             <span>{{ capturing === "hotkey" ? "请按下组合键…" : form.hotkey || "点击这里，再按下组合键" }}</span>
             <kbd aria-hidden="true" />
@@ -513,7 +628,7 @@ defineExpose({ submit: save });
           <div class="section-icon" aria-hidden="true">◉</div>
           <div class="section-title">
             <h3>窗口行为</h3>
-            <p>决定窗口何时自动收起。</p>
+            <p>决定窗口何时自动收起，切换后自动保存。</p>
           </div>
         </div>
         <label class="toggle-row">
@@ -521,7 +636,12 @@ defineExpose({ submit: save });
             <strong>失去焦点后自动收起</strong>
             <small>点到其他窗口时隐藏阅读窗口</small>
           </span>
-          <input v-model="form.closeOnBlur" type="checkbox" />
+          <input
+            v-model="form.closeOnBlur"
+            type="checkbox"
+            :disabled="saving"
+            @change="saveAutomatically('closeOnBlur')"
+          />
           <span class="toggle-switch" aria-hidden="true" />
         </label>
         <p class="help-copy">
@@ -536,20 +656,26 @@ defineExpose({ submit: save });
 
     <div v-if="capturing" class="capture-actions">
       <span>录制中，按下对应按键即可完成</span>
-      <button class="cancel-capture" @click="startCapture('')">取消录制</button>
+      <button class="cancel-capture" type="button" @click="startCapture('')">取消录制</button>
     </div>
 
     <div v-if="pendingRemoveId" class="mask" @click.self="pendingRemoveId = ''">
-      <div class="dialog" role="alertdialog" aria-modal="true">
+      <div
+        class="dialog"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="remove-theme-title"
+        aria-describedby="remove-theme-description"
+      >
         <div class="dialog-mark" aria-hidden="true">!</div>
-        <h3>删除字体主题</h3>
-        <p>
+        <h3 id="remove-theme-title">删除字体主题</h3>
+        <p id="remove-theme-description">
           确定删除「{{ pendingRemoveName }}」吗？删掉之后就不在列表里了。
           这一套的样式设置会跟着没，且不能撤销。
         </p>
         <div class="dialog-actions">
-          <button class="cancel-capture" @click="pendingRemoveId = ''">取消</button>
-          <button class="confirm-delete" @click="confirmRemoveTheme">删除主题</button>
+          <button class="cancel-capture" type="button" @click="pendingRemoveId = ''">取消</button>
+          <button class="confirm-delete" type="button" @click="confirmRemoveTheme">删除主题</button>
         </div>
       </div>
     </div>

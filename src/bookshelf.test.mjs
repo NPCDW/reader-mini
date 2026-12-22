@@ -1,7 +1,7 @@
 // 认书按下标就会串书（见 ISSUE #12），这里把行为锁住。
 import assert from "node:assert/strict";
 import test from "node:test";
-import { continueIndex, findBook, indexOfBook } from "./bookshelf.js";
+import { continueIndex, filterBooks, filterChapters, findBook, indexOfBook } from "./bookshelf.js";
 
 const A = { bookUrl: "https://example.org/a", name: "甲" };
 const B = { bookUrl: "https://example.org/b", name: "乙" };
@@ -27,4 +27,26 @@ test("记住的那本被移出书架时退回第一本", () => {
 
 test("还没读过任何书时打开第一本", () => {
   assert.equal(continueIndex([A, B], ""), 0);
+});
+
+test("书架搜索按书名、作者、简介与最近章节匹配且不改变原列表", () => {
+  const books = [
+    { name: "星海", author: "林舟", intro: "远航故事", durChapterTitle: "第八十章" },
+    { name: "Other", author: "Mira" },
+  ];
+  assert.deepEqual(filterBooks(books, "  林舟  "), [books[0]]);
+  assert.deepEqual(filterBooks(books, "远航"), [books[0]]);
+  assert.deepEqual(filterBooks(books, "第八十章"), [books[0]]);
+  assert.deepEqual(filterBooks(books, "OTHER"), [books[1]]);
+  assert.equal(filterBooks(books, " "), books);
+});
+
+test("目录搜索只过滤标题且保留原有先后顺序", () => {
+  const chapters = [
+    { title: "序章" },
+    { title: "远航" },
+    { title: "远航之后" },
+  ];
+  assert.deepEqual(filterChapters(chapters, "远航"), [chapters[1], chapters[2]]);
+  assert.equal(filterChapters(chapters, ""), chapters);
 });
