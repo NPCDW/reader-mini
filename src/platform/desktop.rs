@@ -66,6 +66,10 @@ fn open_reader(
         },
         move |window, cx| {
             window.set_window_title("reader");
+            #[cfg(windows)]
+            if let Err(error) = native::remove_shadow(window) {
+                eprintln!("禁用阅读窗口阴影：{error:#}");
+            }
             intercept_close(window, cx, commands, Command::Close);
             cx.new(|cx| Reader::new(library, window, cx))
         },
@@ -338,7 +342,11 @@ mod native {
         MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
         menu::{Menu, MenuEvent, MenuItem},
     };
-    use windows_sys::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
+    use windows_sys::Win32::{
+        Foundation::HWND,
+        Graphics::Dwm::{DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY, DwmSetWindowAttribute},
+        UI::WindowsAndMessaging::*,
+    };
     pub async fn tray(tx: Sender<Command>) -> anyhow::Result<TrayIcon> {
         let menu = Menu::new();
         for (id, label) in [
@@ -385,6 +393,21 @@ mod native {
             anyhow::bail!("无效窗口")
         };
         Ok(handle.hwnd.get() as HWND)
+    }
+    pub fn remove_shadow(window: &Window) -> anyhow::Result<()> {
+        let hwnd = hwnd(window)?;
+        let policy = DWMNCRP_DISABLED;
+        // SAFETY: DWM reads the four-byte policy value during the call, and hwnd is valid.
+        let result = unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_NCRENDERING_POLICY as u32,
+                (&policy as *const i32).cast::<std::ffi::c_void>(),
+                std::mem::size_of_val(&policy) as u32,
+            )
+        };
+        anyhow::ensure!(result >= 0, "DwmSetWindowAttribute 失败：{result:#x}");
+        Ok(())
     }
     pub fn visible(window: &Window, show: bool, _: bool) -> anyhow::Result<()> {
         // SAFETY: GPUI 在 UI 线程持有该窗口，调用期间句柄有效。

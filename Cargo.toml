@@ -42,7 +42,7 @@ x11rb = "0.14.0"
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = "0.29.0"
-windows-sys = { version = "0.101.0", features = ["Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.dev]
 debug = 0

@@ -8,6 +8,7 @@
 - `src/services/` owns the remote API, keyboard binding, and ordered progress writer. Network work runs asynchronously and UI changes return through GPUI Entity updates.
 - `src/reading/paging.rs` owns text shaping, page boundaries, and resume positions.
 - `src/platform/desktop.rs` owns window lifecycle, tray setup, and OS-specific window operations. Keep platform APIs behind `cfg`-gated implementations in this module.
+- Keep the Windows reading window free of the system shadow through DWM handling in the Windows-specific implementation.
 - `src/config.rs` owns the persisted configuration schema and theme state normalization.
 - `build.rs` embeds the Windows application icon from `icons/`. Keep package assets in the root `icons/` directory.
 
