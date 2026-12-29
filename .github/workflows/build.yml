@@ -2,74 +2,85 @@ name: Build
 
 on:
   push:
-    tags: "*"
-
-env:
-  CARGO_TERM_COLOR: always
+    tags: ["*"]
 
 permissions:
   contents: write
 
 jobs:
-  binaries:
+  packages:
     strategy:
       fail-fast: false
       matrix:
         include:
           - build: linux-x86
             platform: ubuntu-latest
-            rust_target: ''
-            tauri_build_args: ''
+            os: linux
           - build: linux-arm
             platform: ubuntu-24.04-arm
-            rust_target: ''
-            tauri_build_args: ''
-          # - build: macos-arm
-          #   platform: macos-latest # for Arm based macs (M1 and above).
-          #   rust_target: 'aarch64-apple-darwin'
-          #   tauri_build_args: '--target aarch64-apple-darwin'
-          # - build: macos-x86
-          #   platform: macos-latest # for Intel based macs.
-          #   rust_target: 'x86_64-apple-darwin'
-          #   tauri_build_args: '--target x86_64-apple-darwin'
+            os: linux
           - build: windows-x86
             platform: windows-latest
-            rust_target: ''
-            tauri_build_args: ''
-          # - build: windows-arm
-          #   platform: windows-11-arm
-          #   rust_target: ''
-          #   tauri_build_args: ''
+            os: windows
     runs-on: ${{ matrix.platform }}
     steps:
-    - uses: actions/checkout@v6
-    - name: Install Nodejs
-      uses: actions/setup-node@v6
-      with:
-        node-version-file: '.nvmrc'
-    - name: Install Rust
-      uses: actions-rust-lang/setup-rust-toolchain@v1
-      with:
-        cache: false
-        # Those targets are only used on macos runners so it's in an `if` to slightly speed up windows and linux builds.
-        target: ${{ matrix.rust_target }}
-    - name: Install web dependencies
-      shell: bash
-      run: npm install -g pnpm && pnpm i
-    - name: install dependencies (ubuntu only)
-      if: matrix.build == 'linux-x86' || matrix.build == 'linux-arm'
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-    - name: Build release
-      uses: tauri-apps/tauri-action@v0
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-        TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-      with:
-        projectPath: src-tauri
-        updaterJsonPreferNsis: true
-        tagName: ${{ github.ref_name }}
-        assetNamePattern: "[name]-[version]-[platform]-[arch][ext]"
-        args: ${{ matrix.tauri_build_args }}
+      - uses: actions/checkout@v6
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
+
+      - name: Install Linux dependencies
+        if: matrix.os == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev libwayland-dev libfontconfig1-dev libvulkan-dev pkg-config
+
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --locked
+
+      - name: Build release binary
+        run: cargo build --locked --release
+
+      - name: Prepare AppImage runtime
+        if: matrix.os == 'linux'
+        run: |
+          app_run_arch="$(uname -m)"
+          appimage_tool_dir="$HOME/.cache/.cargo-packager/AppImage"
+          mkdir -p "$appimage_tool_dir"
+          curl --fail --location --silent --show-error \
+            "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-$app_run_arch" \
+            --output "$appimage_tool_dir/AppRun-$app_run_arch"
+          chmod 755 "$appimage_tool_dir/AppRun-$app_run_arch"
+
+      - name: Package Linux release
+        if: matrix.os == 'linux'
+        run: |
+          cargo packager --release --formats deb
+          cargo packager --release --formats appimage
+
+      - name: Package Windows release
+        if: matrix.os == 'windows'
+        run: cargo packager --release --formats nsis
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reader-${{ matrix.build }}
+          path: target/packages/reader-mini*
+          if-no-files-found: error
+
+  release:
+    needs: packages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: reader-*
+          path: release
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release/*
+          fail_on_unmatched_files: true

@@ -1,124 +1,80 @@
 # reader-mini
 
-用 tauri Rust + vue 写的极简桌面阅读器，面向 Windows / Linux。
+面向 Windows 和 Linux 的 GPUI 桌面阅读器。UI、窗口和分页由 Rust 原生实现。
 
 ## 功能
 
-**主窗口（常规窗口）**
-- 书架页：查看所有图书，一键「阅读」或查看「目录」
-- 点「阅读」会把**当前书籍 + 上次读到的那一章 / 那一行**一起交给阅读窗口；
-  窗口关着就打开，开着就在这个窗口里换到这本书 —— 不会被这一下收起
-  （收起是全局快捷键 / 托盘那一个开关的事）。换之前会先把正在读的进度写回服务端
-- 设置页：配置 `baseUrl`、阅读窗口背景色 / 字体色 / 字号 / 行高倍数、全局快捷键、
-  阅读窗口失焦是否自动关闭；每个输入项都有边框，聚焦时边框变色。
-  保存后立刻作用到已开着的阅读窗口，不用重开窗口。
-  默认底色 `#181818`、字色 `#bdbdbd`、字号 20、行高倍数 1.5、失焦关闭关
-- 快捷键不是让用户敲文本：点一下输入框进入录制，直接按下组合键（如 `Ctrl+Alt+K`）即写入
-- 关掉阅读窗口（`Esc` / ✕ / 退出）前会先把进度写回服务端，本地也记下读到第几行；
-  快捷键 / 托盘「收起」和失焦自动关闭只是把窗口藏起来，不走这一套（见下）
+- 书架按书名、作者、简介和当前阅读章节搜索，支持阅读和查看目录。章节目录支持按标题筛选。
+- 阅读窗口按主题和窗口尺寸排版，逐屏翻页，并在章节边界切换到相邻章节。正文行会完整落在单页内。
+- 上次阅读位置保存在本地并同步到服务端，书籍始终按 `bookUrl` 关联。
+- 可配置多个阅读主题，包括背景色、文字色、字体、字号、字重和行高。
+- 阅读快捷键可录制独立按键，全局快捷键默认使用 `Alt+PgDn`。系统托盘和全局快捷键可以呼出或收起阅读窗口。
+- 阅读窗口支持拖动、调整大小、记住窗口尺寸和失焦收起。关闭主窗口时应用收起到系统托盘。
+- 设置和阅读位置保存在系统配置目录。Linux 使用 `~/.config/reader-mini/`，Windows 使用 `%APPDATA%\readermini\reader-mini\config\`。
+- 默认阅读主题使用 `#181818` 背景、`#bdbdbd` 文字、20px 字号和 1.5 倍行高。失焦收起默认关闭。
 
-**系统托盘**
-- 启动后托盘常驻一个图标，图标由代码画（`src-tauri/src/tray.rs`），不额外带图片资源
-- 关掉主窗口**不会**退出程序：窗口只是藏起来，从托盘菜单「打开书架」再叫回来
-- 托盘菜单：打开书架 / 继续阅读·收起（和全局快捷键同一个开关）/ 退出
-- 点「退出」会先收掉阅读窗口（进度照常写回服务端）再退出
-- 桌面环境没有托盘宿主（Linux 上少见，如缺 StatusNotifierItem）时建不出图标，
-  程序会退回老行为：关掉主窗口即退出
-- Linux 上如果装的是 ayatana 版实现，启动时可能看到一行
-  `libayatana-appindicator-WARNING **: ... is deprecated. Please use
-  libayatana-appindicator-glib`。这是上游库自己打的：托盘由 Tauri 的
-  `tray-icon` 走 `dlopen` 建出来，新一点的发行版把
-  `libayatana-appindicator3.so.1` 指向了 `-glib` 实现，而那一版里保留了一个
-  兼容用的弃用告警。功能不受影响，去掉它需要换成 KSNI（D-Bus）托盘后端，
-  会牵动 `tray-icon` 与 `tauri` 的 feature，暂未采纳
+## 项目结构
 
-**阅读窗口（浮动窗口）**
-- 无边框、置顶、系统任务栏无图标，类似 ditto 的呼出方式
-- 全局快捷键呼出 / 关闭，是同一个开关：窗口没开就按出来，开着就再按一下收起来
-  （默认 `Alt+PgDn`，快捷键在「设置」页里按键录制，保存即生效）。
-  收起之后不会自己弹回来：全局快捷键的那一下只会在「真的开着的窗口」上当成收起，
-  窗口管理器在隐藏窗口后补发的失焦也不会被当成读者的关闭动作
-- 呼出 / 收起只是把窗口显示 / 藏起来，不走「打开 / 关闭」那一套：
-  收起的窗口里书、章、读到的那一屏全还在，再呼出来直接就是刚才那一屏，
-  不重新联网取正文（也就不会先摆「加载中」、更不会被服务端那个位置挪走）；
-  同样，快捷键与失焦收起也不写收尾进度、不让书架刷新 —— 联网的那两下
-  不该挡着窗口抬手就消失。翻页本来就上报过，还攒着的那一次照发
-- `Esc` / 右上角 ✕ / 同一个全局快捷键收起；**失去焦点自动关闭是配置项，默认关**
-  （设置页里勾上才生效 —— 开着它点一下别处窗口就没了，太容易误伤）
-- 窗口顶部有拖动条，按住即可任意拖动
-- 可自由缩放：按住窗口的**边缘或四角**拖动即可拉伸（鼠标会变成对应的箭头），
-  尺寸记进配置，下次打开还是这个大小
-- **不分页**：整章正文一次铺满，**没有滚动条**
-- **按窗口大小分页**：一行几个字由窗口宽度定、一屏几行由窗口高度定，
-  打开一章就按当前窗口算出本章一共几页，页脚显示「第 x/y 页 · n%」
-- 行位置让 webview 逐段实测（自然行高 × 行高倍数，不是按字号估）；
-  一屏只装「整行底边还在可视区里」的那些行 —— 放不下的整行留给下一页，
-  屏幕下沿不会切出半行字。每屏首行都贴着可视区上沿，
-  下一页的第一行就是上一页末行的下一行，**页与页首尾相接、不重复、不漏行**；
-  正文是「第 1 页 → 第 2 页 → …」，没有「上一页看一眼下一屏」这回事
-- 本章最后一页常常只剩几行，**缺的那些行用留白补齐**：它和前面每一页一样
-  从上一页的最后一行读起，正文下方留一片空白，不会因为凑屏幕下沿而往前挪
-- `PgUp` / `PgDn` 一屏一屏翻，相邻两屏首尾相接：不重复上一屏的行，也不跳字
-- 本章最后一页再按 `PgDn` 会自动翻到下一章；第一页再按 `PgUp` 回到上一章末尾
+```text
+src/
+  main.rs                 GPUI 应用入口和运行时初始化
+  app/                    书架与阅读窗口共享的 Library 实体和视图
+    mod.rs                应用状态、请求编排和阅读进度生命周期
+    views/                GPUI Render 视图
+      mod.rs
+      shelf.rs            书架、目录和共享控件样式
+      reader.rs           无边框阅读窗口
+      settings.rs         服务地址、主题和快捷键设置
+  platform/
+    mod.rs
+    desktop.rs            GPUI 窗口、托盘和系统级窗口操作
+  reading/
+    mod.rs
+    paging.rs             正文排版、行位置和分页
+  services/
+    mod.rs
+    api.rs                书架、目录、正文和进度接口
+    hotkey.rs             快捷键录制和全局注册
+    progress.rs           本地记录和顺序同步
+  config.rs               当前配置结构、主题状态和持久化
+  tests.rs                应用状态和配置回归测试
+build.rs                  Windows 图标资源
+icons/                    应用与托盘图标
+```
 
-## 接口
+`main.rs` 启动 GPUI Application。`app::Library` 保存应用状态，通过 `Entity<Library>` 在主窗口与阅读窗口之间共享。`app::views` 从 Entity 读取状态并通过 GPUI callbacks 发起操作。网络请求和进度写入在 services 中处理，桌面 API 集中在 platform 中。阅读行测量和分页算法位于 reading。
 
-详细请查看 [README-api.md](./README-api.md)
+## 服务接口
 
-| 接口 | 方法 | 说明 |
+应用访问配置的书源地址，接口字段和响应信封格式见 [README-api.md](./README-api.md)。
+
+| 接口 | 方法 | 作用 |
 | --- | --- | --- |
-| `/getBookshelf` | GET | 获取所有图书 |
-| `/getChapterList?url=<bookUrl>` | GET | 获取一本图书的所有章节 |
-| `/getBookContent?url=<bookUrl>&index=<n>` | GET | 获取正文 |
-| `/saveBookProgress` | POST | 保存阅读进度 |
-
-阅读进度除了同步到服务端，也会在本地记录每本书读到哪一行，下次直接续读；
-从书架点「阅读」时按这个记录定位，改字号 / 重开阅读页也不会跳回开头。
-
-**认书一律用 `bookUrl`，不用书架下标**：服务端可能按阅读时间重排书架，下标会串书。
-书架上点「阅读」「目录」、续读点、保存进度、换章，全程只传 `bookUrl`；
-连阅读窗口回传的当前书也是它 —— 远端刚更新过书架时，阅读窗口手上那个下标
-可能已经指到别的书上了（表现就是「读 A，进度记到 B 头上」）。
-正在读的那本书被移出书架后找不到 `bookUrl`，这次进度就不往服务端写了。
-
-## 目录结构
-
-```
-src/                  Vue 前端
-  App.vue             主窗口：书架页 / 目录页 / 设置页
-  ReaderApp.vue       阅读窗口：无边框浮动窗口，按窗口分页
-  paging.js           分页算法（纯函数，有单测）
-  keys.js             按键录制：KeyboardEvent -> "Ctrl+Alt+R"
-  bridge.js           Tauri 命令与事件的前端封装
-src-tauri/            Rust 后端
-  src/lib.rs          窗口编排：书架主窗口 + 阅读窗口
-  src/api.rs          四个接口 + 信封拆解
-  src/config.rs       配置读写
-  src/progress.rs     本地阅读进度
-  src/hotkey.rs       快捷键写法 <-> Tauri 加速键
-  src/tray.rs         系统托盘
-```
-
-两个窗口各是一个 Vite 入口：`index.html`（主窗口）与 `reader.html`（阅读窗口）。
+| `/getBookshelf` | GET | 获取书架 |
+| `/getChapterList?url=<bookUrl>` | GET | 获取章节目录 |
+| `/getBookContent?url=<bookUrl>&index=<n>` | GET | 获取章节正文 |
+| `/saveBookProgress` | POST | 保存阅读位置 |
 
 ## 开发
 
-```bash
-pnpm i
-pnpm tauri dev          # 起开发环境（vite + tauri）
-pnpm tauri build        # 出安装包
-```
-
-门禁：
+需要 Rust stable。Debian 或 Ubuntu 的 Linux 构建还需要图形系统开发依赖。
 
 ```bash
-pnpm test                              # 前端分页单测
-pnpm build                             # 前端构建
-cd src-tauri
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+sudo apt-get install libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev libwayland-dev libfontconfig1-dev libvulkan-dev pkg-config
+cargo run
+cargo fmt --all -- --check
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
 ```
 
-配置与进度落在系统配置目录：Linux 为 `~/.config/reader-mini/`，
-Windows 为 `%APPDATA%\readermini\reader-mini\config\`。
+## 打包
+
+打包工具通过 `cargo install cargo-packager --locked` 安装。先构建 release 二进制，再执行对应平台的打包命令。
+
+```bash
+cargo build --locked --release
+cargo packager --release --formats deb
+cargo packager --release --formats appimage
+```
+
+Windows 安装包使用 `cargo packager --release --formats nsis`。GPUI release shader 编译需要 Windows SDK 中的 `fxc.exe`，Windows release 应在 Windows 构建环境执行。所有打包产物写入 `target/packages/`。版本标签构建会将 Linux x86、Linux ARM 和 Windows 安装包附加到 GitHub Release。
