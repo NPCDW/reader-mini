@@ -53,10 +53,7 @@ fn open_main(
     )
 }
 
-fn open_reader(
-    cx: &mut App,
-    library: Entity<Library>,
-) -> Task<anyhow::Result<WindowHandle<Reader>>> {
+fn open_reader(cx: &mut App, library: Entity<Library>) -> Task<anyhow::Result<WindowHandle<Root>>> {
     let (reader_width, reader_height) = library.read(cx).reader_size();
     let commands = library.read(cx).command_sender();
     let bounds = Bounds::centered(
@@ -82,7 +79,8 @@ fn open_reader(
                 eprintln!("禁用阅读窗口阴影：{error:#}");
             }
             intercept_close(window, cx, commands, Command::Close);
-            cx.new(|cx| Reader::new(library, window, cx))
+            let reader = cx.new(|cx| Reader::new(library, window, cx));
+            cx.new(|cx| Root::new(reader, window, cx))
         },
     )
 }
@@ -123,7 +121,7 @@ pub(crate) fn launch(cx: &mut App) {
             .await
             .map_err(|e| eprintln!("托盘不可用：{e}"))
             .ok();
-        let mut reader: Option<WindowHandle<Reader>> = None;
+        let mut reader: Option<WindowHandle<Root>> = None;
         let mut visible = false;
         while let Ok(mut command) = rx.recv().await {
             if matches!(command, Command::Toggle) {
@@ -177,8 +175,8 @@ pub(crate) fn launch(cx: &mut App) {
                     }
                     if let Some(handle) = reader {
                         visible = handle
-                            .update(cx, |r, w, _| {
-                                r.on_show();
+                            .update(cx, |root, w, cx| {
+                                reader_view(root).update(cx, |reader, _| reader.on_show());
                                 show(w, true);
                             })
                             .is_ok();
@@ -189,8 +187,8 @@ pub(crate) fn launch(cx: &mut App) {
                     visible = false;
                     if let Some(handle) = reader {
                         let kept = handle
-                            .update(cx, |r, w, _| {
-                                r.on_hide();
+                            .update(cx, |root, w, cx| {
+                                reader_view(root).update(cx, |reader, _| reader.on_hide());
                                 if close {
                                     w.remove_window();
                                     false
@@ -216,6 +214,13 @@ pub(crate) fn launch(cx: &mut App) {
         }
     })
     .detach();
+}
+
+fn reader_view(root: &Root) -> Entity<Reader> {
+    root.view()
+        .clone()
+        .downcast::<Reader>()
+        .expect("阅读窗口根视图")
 }
 
 fn icon() -> image::RgbaImage {
@@ -358,7 +363,7 @@ mod native {
         menu::{Menu, MenuEvent, MenuItem},
     };
     use windows_sys::Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
         Graphics::Dwm::{DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY, DwmSetWindowAttribute},
         System::LibraryLoader::GetModuleHandleW,
         UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
@@ -701,9 +706,15 @@ mod native {
                     }
             }
         };
+        let mut cursor = POINT { x: 0, y: 0 };
+        // WM_SYSCOMMAND uses screen coordinates to anchor its interactive move/size loop.
+        if unsafe { GetCursorPos(&mut cursor) } == 0 {
+            return;
+        }
+        let position = ((cursor.y as u16 as u32) << 16 | cursor.x as u16 as u32) as isize;
         // SAFETY: 投递给当前窗口，避免在 GPUI 鼠标回调中重入系统拖动循环。
         unsafe {
-            PostMessageW(hwnd, WM_SYSCOMMAND, action as usize, 0);
+            PostMessageW(hwnd, WM_SYSCOMMAND, action as usize, position);
         }
     }
 }

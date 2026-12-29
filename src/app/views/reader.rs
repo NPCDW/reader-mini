@@ -5,6 +5,7 @@ use crate::{
     services::hotkey,
 };
 use gpui::{prelude::*, *};
+use gpui_component::label::Label;
 use std::time::{Duration, Instant};
 
 pub struct Reader {
@@ -99,19 +100,24 @@ impl Reader {
         }));
     }
 
-    fn key(&mut self, key: &str, cx: &mut Context<Self>) {
+    fn key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         if !self.shown {
-            return;
+            return false;
         }
         self.library.update(cx, |l, cx| {
             if hotkey::normalize(&l.cfg.key_hide) == key {
                 let _ = l.commands.try_send(Command::Hide);
+                true
             } else if hotkey::normalize(&l.cfg.key_next) == key {
                 l.step(1, cx);
+                true
             } else if hotkey::normalize(&l.cfg.key_prev) == key {
                 l.step(-1, cx);
+                true
+            } else {
+                false
             }
-        });
+        })
     }
 
     fn resize_handles(&self, cx: &Context<Self>) -> Vec<Div> {
@@ -204,8 +210,10 @@ impl Render for Reader {
             .flex()
             .flex_col()
             .flex_1()
+            .min_w_0()
             .min_h_0()
             .overflow_hidden()
+            .cursor(CursorStyle::IBeam)
             .px(px(SIDE))
             .font_family(theme.family())
             .font_weight(theme.weight())
@@ -213,12 +221,23 @@ impl Render for Reader {
         if let Some(doc) = doc {
             body = body
                 .line_height(doc.line_height)
-                .children(doc.visible_text().map(|line| {
+                .children(doc.visible_text().enumerate().map(|(line_index, line)| {
                     div()
                         .flex_none()
+                        .w_full()
+                        .min_w_0()
                         .h(doc.line_height)
-                        .whitespace_nowrap()
-                        .child(line)
+                        .overflow_hidden()
+                        .child(
+                            Label::new(line)
+                                .id(("reader-text", line_index))
+                                .w_full()
+                                .min_w_0()
+                                .h(doc.line_height)
+                                .line_height(doc.line_height)
+                                .selectable(true)
+                                .whitespace_nowrap(),
+                        )
                 }));
         }
         div()
@@ -231,9 +250,10 @@ impl Render for Reader {
             .bg(rgb(color(&theme.bg).unwrap_or(0x181818)))
             .text_color(rgb(color(&theme.fg).unwrap_or(0xbdbdbd)))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-                this.key(&hotkey::stroke(&ev.keystroke), cx);
+                if this.key(&hotkey::stroke(&ev.keystroke), cx) {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
             }))
             .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, _, cx| {
                 let prev = std::mem::replace(&mut this.modifiers, ev.modifiers);

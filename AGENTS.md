@@ -5,10 +5,10 @@
 - `src/main.rs` initializes the Tokio runtime, GPUI Application, assets, and platform windowing. Keep product state and feature behavior in the application modules.
 - `src/app/mod.rs` owns the `Library` state shared through `Entity<Library>` and coordinates book loading, reader lifecycle, settings, and progress.
 - `src/app/views/` contains GPUI views. View rendering reads Entity state, and user actions go through GPUI callbacks.
+- `src/app/views/reader.rs` renders the reader header, paginated body, footer, selection labels, and custom resize handles. The reader is mounted under `gpui_component::Root` for window-scoped text selection and copy.
 - `src/services/` owns the remote API, keyboard binding, and ordered progress writer. Network work runs asynchronously and UI changes return through GPUI Entity updates.
 - `src/reading/paging.rs` owns text shaping, page boundaries, and resume positions.
 - `src/platform/desktop.rs` owns window lifecycle, tray setup, and OS-specific window operations. Keep platform APIs behind `cfg`-gated implementations in this module.
-- Keep the Windows reading window free of the system shadow through DWM handling in the Windows-specific implementation.
 - `src/config.rs` owns the persisted configuration schema and theme state normalization.
 - `build.rs` embeds the Windows application icon from `icons/`. Keep package assets in the root `icons/` directory.
 
@@ -20,6 +20,15 @@
 - Keep progress writes ordered and keep each reader hide, close, and quit path consistent with the current save behavior.
 - Shape and paginate the complete chapter text from the current window size and active theme. Keep UTF-16 resume offsets and paragraph boundaries aligned with the service format.
 - Adjacent reading pages share one boundary line, so the current page's last line is the next page's first line.
+
+## Reader page and window
+
+- Keep the title bar, reading body, and footer in one vertical flex layout. The body fills the remaining height and clips to its own bounds. Keep footer controls at the bottom at every window size. Do not position the body absolutely.
+- Shape and paginate chapter text to the effective client content size. Account for active client-frame insets and borders before computing line breaks and page capacity. Reflow when the window size or active theme changes.
+- Render visible lines as uniquely identified selectable labels. Keep the I-beam cursor over the reading body and let window-level selection and copy actions receive unhandled key events. Constrain each label to the body width and line height, and clip text to the body bounds. Text must stay clear of the window edges, resize handles, header, and footer.
+- Keep the reader window borderless with no visible native or custom frame. Keep it off the taskbar or dock on every supported platform using the platform window mechanism, including `_NET_WM_STATE_SKIP_TASKBAR` on X11. Do not draw a custom shadow. Suppress the native system shadow on every platform whose APIs support it. On Windows, use popup/tool-window styling, disable DWM non-client rendering, and apply any other supported system-shadow suppression.
+- Keep window movement on the title bar. Body text supports selection without starting a window move. Keep close and page controls out of the title-bar drag region.
+- Keep resize handles on all four edges and corners. On Windows, pass the current screen cursor coordinates in `WM_SYSCOMMAND` move and size messages.
 
 ## Development
 
@@ -33,5 +42,7 @@ cargo build --locked --release
 ```
 
 Linux development builds need X11 or Wayland development libraries and fontconfig. Linux package builds use `cargo-packager`. Windows release builds run on Windows with the Windows SDK available for GPUI shader compilation.
+
+When changing the reader layout or window interactions, validate the visible window in a Linux X11 session when available. Check a compact size near 411×454 as well as the normal size. Verify text stays within the reading body, the footer stays at the bottom, text selection and the I-beam cursor work, the title bar moves the window, and lower and right resize handles resize it. Restore any temporary test window size after validation.
 
 Place unit tests beside the module they exercise. Use `src/tests.rs` for behavior spanning application state and configuration.

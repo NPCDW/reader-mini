@@ -1,10 +1,36 @@
 use crate::config::Theme;
-use gpui::{FontWeight, Pixels, SharedString, Size, TextStyle, Window, px};
+use gpui::{Decorations, FontWeight, Pixels, SharedString, Size, TextStyle, Window, px};
 use std::ops::Range;
 
 pub const SIDE: f32 = 18.;
 pub const HEADER: f32 = 36.;
 pub const FOOTER: f32 = 38.;
+const CLIENT_SHADOW: Pixels = px(20.);
+const CLIENT_BORDER: Pixels = px(1.);
+
+fn content_size(window: &Window) -> Size<Pixels> {
+    let mut size = window.viewport_size();
+    let Decorations::Client { tiling } = window.window_decorations() else {
+        return size;
+    };
+    let shadow = window
+        .client_inset()
+        .unwrap_or(if cfg!(target_os = "linux") {
+            CLIENT_SHADOW
+        } else {
+            px(0.)
+        });
+    let inset = |tiled| {
+        if tiled {
+            px(0.)
+        } else {
+            shadow + CLIENT_BORDER
+        }
+    };
+    size.width = (size.width - inset(tiling.left) - inset(tiling.right)).max(px(0.));
+    size.height = (size.height - inset(tiling.top) - inset(tiling.bottom)).max(px(0.));
+    size
+}
 
 impl Theme {
     pub fn family(&self) -> SharedString {
@@ -133,7 +159,7 @@ impl Document {
     }
 
     pub fn reflow(&mut self, theme: &Theme, window: &Window) -> anyhow::Result<()> {
-        let size = window.viewport_size();
+        let size = content_size(window);
         if self
             .layout
             .as_ref()
