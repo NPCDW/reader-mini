@@ -7,7 +7,7 @@ use crate::{
     services::{api, hotkey},
 };
 use gpui::{prelude::*, *};
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::{Input, InputEvent, InputState};
 use std::collections::HashSet;
 
 pub fn color(raw: &str) -> Option<u32> {
@@ -25,11 +25,14 @@ pub fn color(raw: &str) -> Option<u32> {
     }
 }
 
-fn validate(cfg: &Config) -> anyhow::Result<()> {
-    let valid = reqwest::Url::parse(&cfg.base_url)
+fn validate_base_url(base_url: &str) -> anyhow::Result<()> {
+    let valid = reqwest::Url::parse(base_url)
         .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host());
     anyhow::ensure!(valid, "请填写 http:// 或 https:// 开头的服务地址");
-    hotkey::validate_reading(cfg)?;
+    Ok(())
+}
+
+fn validate_themes(cfg: &Config) -> anyhow::Result<()> {
     anyhow::ensure!(!cfg.themes.is_empty(), "至少留一套字体主题");
     let mut names = HashSet::new();
     for t in &cfg.themes {
@@ -50,6 +53,13 @@ fn validate(cfg: &Config) -> anyhow::Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+fn validate(cfg: &Config) -> anyhow::Result<()> {
+    validate_base_url(&cfg.base_url)?;
+    hotkey::validate_reading(cfg)?;
+    validate_themes(cfg)
 }
 
 type Field = Entity<InputState>;
@@ -134,6 +144,13 @@ pub struct Settings {
 impl Settings {
     pub fn new(cfg: &Config, w: &mut Window, cx: &mut Context<Library>) -> Self {
         let focus = cx.focus_handle();
+        let base = input(cfg.base_url.clone(), "http://127.0.0.1:1122", w, cx);
+        cx.subscribe(&base, |l, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                l.save_base_url(cx);
+            }
+        })
+        .detach();
         cx.on_blur(&focus, w, |l, _, cx| {
             l.settings.capture = None;
             cx.notify();
@@ -147,7 +164,7 @@ impl Settings {
         })
         .detach();
         Self {
-            base: input(cfg.base_url.clone(), "http://127.0.0.1:1122", w, cx),
+            base,
             themes: cfg.themes.iter().map(|t| Editor::new(t, w, cx)).collect(),
             active: cfg
                 .themes
@@ -161,18 +178,18 @@ impl Settings {
         }
     }
 
-    fn snapshot(&self, cfg: &Config, cx: &App) -> Config {
-        Config {
-            base_url: value(&self.base, cx),
-            themes: self.themes.iter().map(|t| t.snapshot(cx)).collect(),
-            read_theme_id: self.themes[self.active].id.clone(),
-            key_hide: self.keys.key_hide.clone(),
-            key_next: self.keys.key_next.clone(),
-            key_prev: self.keys.key_prev.clone(),
-            hotkey: self.keys.hotkey.clone(),
-            close_on_blur: self.keys.close_on_blur,
-            ..cfg.clone()
-        }
+    fn theme_snapshot(&self, cx: &App) -> Vec<Theme> {
+        self.themes
+            .iter()
+            .map(|editor| {
+                let mut theme = editor.snapshot(cx);
+                theme.name = theme.name.trim().into();
+                theme.bg = theme.bg.trim().into();
+                theme.fg = theme.fg.trim().into();
+                theme.font_family = theme.font_family.trim().into();
+                theme
+            })
+            .collect()
     }
 
     fn add(&mut self, w: &mut Window, cx: &mut Context<Library>) {
@@ -197,14 +214,25 @@ impl Settings {
 }
 
 impl Library {
-    fn persist(&mut self, next: Config, cx: &mut Context<Self>) -> anyhow::Result<()> {
+    fn persist(
+        &mut self,
+        next: Config,
+        success_message: &str,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
         let rebind = self.cfg.hotkey != next.hotkey;
         if rebind {
-            self.binding.bind(&next.hotkey)?;
+            self.binding.bind(
+                &next.hotkey,
+                super::super::hotkey_action(self.commands.clone()),
+            )?;
         }
         if let Err(e) = next.save() {
             if rebind {
-                let _ = self.binding.bind(&self.cfg.hotkey);
+                let _ = self.binding.bind(
+                    &self.cfg.hotkey,
+                    super::super::hotkey_action(self.commands.clone()),
+                );
             }
             return Err(e);
         }
@@ -225,24 +253,34 @@ impl Library {
             self.refresh(true, cx);
         }
         self.notice = None;
-        self.success("保存成功", cx);
+        self.success(success_message, cx);
         Ok(())
     }
 
-    fn save_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) -> anyhow::Result<()> {
-        let mut cfg = self.settings.snapshot(&self.cfg, cx);
-        cfg.base_url = cfg.base_url.trim().into();
-        for theme in &mut cfg.themes {
-            theme.name = theme.name.trim().into();
-            theme.bg = theme.bg.trim().into();
-            theme.fg = theme.fg.trim().into();
-            theme.font_family = theme.font_family.trim().into();
+    fn save_base_url(&mut self, cx: &mut Context<Self>) {
+        let base_url = value(&self.settings.base, cx).trim().to_owned();
+        if base_url == self.cfg.base_url {
+            return;
         }
-        validate(&cfg)?;
+        if let Err(e) = validate_base_url(&base_url) {
+            return self.error(e.to_string(), cx);
+        }
+        let cfg = Config {
+            base_url,
+            ..self.cfg.clone()
+        };
+        if let Err(e) = self.persist(cfg, "服务地址已保存", cx) {
+            self.error(e.to_string(), cx);
+        }
+    }
+
+    fn save_theme_settings(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
+        let mut cfg = self.cfg.clone();
+        cfg.themes = self.settings.theme_snapshot(cx);
+        cfg.read_theme_id = self.settings.themes[self.settings.active].id.clone();
+        validate_themes(&cfg)?;
         cfg.normalize_themes();
-        self.persist(cfg, cx)?;
-        self.settings = Settings::new(&self.cfg, w, cx);
-        Ok(())
+        self.persist(cfg, "阅读样式已应用", cx)
     }
 
     fn record(&mut self, slot: Slot, key: String, cx: &mut Context<Self>) {
@@ -260,7 +298,7 @@ impl Library {
                 return self.error(e.to_string(), cx);
             }
         }
-        if let Err(e) = self.persist(cfg, cx) {
+        if let Err(e) = self.persist(cfg, "快捷键已保存", cx) {
             self.error(e.to_string(), cx);
         }
     }
@@ -297,6 +335,8 @@ impl Library {
     fn theme_panel(&self, narrow: bool, cx: &Context<Self>) -> Div {
         let editor = &self.settings.themes[self.settings.active];
         let theme = editor.snapshot(cx);
+        let theme_dirty = self.settings.theme_snapshot(cx) != self.cfg.themes
+            || self.settings.themes[self.settings.active].id != self.cfg.read_theme_id;
         let size = theme.font_size.clamp(8, 72) as f32;
         let mut tiles = row().flex_wrap().gap_2();
         for (i, e) in self.settings.themes.iter().enumerate() {
@@ -420,22 +460,34 @@ impl Library {
             )
             .child(field("字体", &editor.family))
             .child(column().gap_1().child(note("字重")).child(weights));
-        panel().child(heading("字体主题")).child(tiles).child(
-            div()
-                .flex()
-                .gap_4()
-                .when(narrow, |s| s.flex_col())
-                .child(preview)
-                .child(form),
-        )
+        panel()
+            .child(heading("字体主题"))
+            .child(tiles)
+            .child(
+                div()
+                    .flex()
+                    .gap_4()
+                    .when(narrow, |s| s.flex_col())
+                    .child(preview)
+                    .child(form),
+            )
+            .child(row().justify_end().child(
+                button("save-theme", "保存并应用", theme_dirty).on_click(cx.listener(
+                    |l, _, _, cx| {
+                        if let Err(e) = l.save_theme_settings(cx) {
+                            l.error(e.to_string(), cx);
+                        }
+                    },
+                )),
+            ))
     }
 
     pub fn settings_page(&self, narrow: bool, cx: &Context<Self>) -> Div {
-        let dirty = self.settings.snapshot(&self.cfg, cx) != self.cfg;
         let blur = self.settings.keys.close_on_blur;
         let service = panel()
             .child(heading("书源服务"))
             .child(field("服务地址", &self.settings.base))
+            .child(note("输入完成后按回车或离开输入框，服务地址会自动保存。"))
             .child(row().justify_between().child("失去焦点后自动收起").child(
                 button("blur", if blur { "已开启" } else { "已关闭" }, blur).on_click(cx.listener(
                     move |l, _, _, cx| {
@@ -444,7 +496,7 @@ impl Library {
                             close_on_blur: !blur,
                             ..l.cfg.clone()
                         };
-                        if let Err(e) = l.persist(cfg, cx) {
+                        if let Err(e) = l.persist(cfg, "设置已保存", cx) {
                             l.error(e.to_string(), cx);
                         }
                     },
@@ -465,14 +517,7 @@ impl Library {
                     )),
                 )
             })
-            .child(div().ml_auto())
-            .child(
-                button("save", "保存", dirty).on_click(cx.listener(|l, _, w, cx| {
-                    if let Err(e) = l.save_settings(w, cx) {
-                        l.error(e.to_string(), cx);
-                    }
-                })),
-            );
+            .child(div().ml_auto());
         let scroll = column()
             .id("settings")
             .flex_1()

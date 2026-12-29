@@ -1,6 +1,9 @@
 //! GPUI 线程统一处理托盘、快捷键与系统窗口事件。
 use crate::app::{Command, Library, views::reader::Reader};
 use async_channel::Sender;
+#[cfg(windows)]
+use global_hotkey::hotkey::HotKey;
+#[cfg(not(windows))]
 use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
 use gpui::{prelude::*, *};
 use gpui_component::{Root, Theme, ThemeMode};
@@ -8,6 +11,14 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+
+#[cfg(windows)]
+pub(crate) fn bind_global_hotkey(
+    hotkey: HotKey,
+    on_pressed: Arc<dyn Fn() + Send + Sync>,
+) -> anyhow::Result<()> {
+    native::bind_global_hotkey(hotkey, on_pressed)
+}
 
 fn intercept_close(window: &Window, cx: &App, tx: Sender<Command>, action: Command) {
     window.on_window_should_close(cx, move |_, _| {
@@ -80,8 +91,10 @@ pub(crate) fn launch(cx: &mut App) {
     gpui_component::init(cx);
     Theme::change(ThemeMode::Dark, None, cx);
     let (tx, rx) = async_channel::unbounded();
+    #[cfg(not(windows))]
     let hotkey = tx.clone();
     let mut last = None::<Instant>;
+    #[cfg(not(windows))]
     GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
         if event.state == HotKeyState::Pressed {
             let _ = hotkey.try_send(Command::Toggle);
@@ -337,16 +350,268 @@ mod native {
 #[cfg(windows)]
 mod native {
     use super::*;
+    use global_hotkey::hotkey::{Code, Modifiers as HotKeyModifiers};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::sync::{Mutex, OnceLock};
     use tray_icon::{
         MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
         menu::{Menu, MenuEvent, MenuItem},
     };
     use windows_sys::Win32::{
-        Foundation::HWND,
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
         Graphics::Dwm::{DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY, DwmSetWindowAttribute},
-        UI::WindowsAndMessaging::*,
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     };
+
+    struct InterceptedShortcut {
+        key: u32,
+        modifiers: u8,
+        on_pressed: Arc<dyn Fn() + Send + Sync>,
+    }
+
+    #[derive(Default)]
+    struct KeyboardHookState {
+        hook: usize,
+        binding: Option<InterceptedShortcut>,
+        pressed_modifier_keys: u16,
+        consumed_key: Option<u32>,
+        consumed_key_swallowed: bool,
+    }
+
+    fn keyboard_hook_state() -> &'static Mutex<KeyboardHookState> {
+        static STATE: OnceLock<Mutex<KeyboardHookState>> = OnceLock::new();
+        STATE.get_or_init(Default::default)
+    }
+
+    // RegisterHotKey reports a match but can still leave the keystroke for the foreground app.
+    // The low-level hook lets the global shortcut consume its main key before that app handles it.
+    pub(super) fn bind_global_hotkey(
+        hotkey: HotKey,
+        on_pressed: Arc<dyn Fn() + Send + Sync>,
+    ) -> anyhow::Result<()> {
+        let key = virtual_key(hotkey.key)
+            .ok_or_else(|| anyhow::anyhow!("Windows 不支持拦截快捷键主键 {}", hotkey.key))?;
+        let modifiers = modifier_mask(hotkey.mods);
+        let mut state = keyboard_hook_state().lock().unwrap();
+        if state.hook == 0 {
+            let module = unsafe { GetModuleHandleW(std::ptr::null()) };
+            let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), module, 0) };
+            anyhow::ensure!(
+                !hook.is_null(),
+                "安装 Windows 全局快捷键拦截器失败：{}",
+                std::io::Error::last_os_error()
+            );
+            state.hook = hook as usize;
+        }
+        state.binding = Some(InterceptedShortcut {
+            key,
+            modifiers,
+            on_pressed,
+        });
+        Ok(())
+    }
+
+    unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code != HC_ACTION as i32 {
+            return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
+        }
+        let event = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
+        if event.flags & LLKHF_INJECTED != 0 {
+            return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
+        }
+        let key_up = event.flags & LLKHF_UP != 0
+            || wparam == WM_KEYUP as usize
+            || wparam == WM_SYSKEYUP as usize;
+        let key_down = wparam == WM_KEYDOWN as usize || wparam == WM_SYSKEYDOWN as usize;
+        let (consume, swallow, on_pressed) = {
+            let mut state = keyboard_hook_state().lock().unwrap();
+            let vk = event.vkCode;
+            if let Some(physical_key) = modifier_key(vk) {
+                if key_up {
+                    state.pressed_modifier_keys &= !physical_key;
+                } else if key_down {
+                    state.pressed_modifier_keys |= physical_key;
+                }
+                (false, false, None)
+            } else if state.consumed_key == Some(vk) {
+                let swallow = state.consumed_key_swallowed;
+                if key_up {
+                    state.consumed_key = None;
+                }
+                (true, swallow, None)
+            } else if key_down {
+                let on_pressed = state.binding.as_ref().and_then(|binding| {
+                    if matches_shortcut(binding, vk, state.pressed_modifier_keys) {
+                        Some(binding.on_pressed.clone())
+                    } else {
+                        None
+                    }
+                });
+                if let Some(on_pressed) = on_pressed {
+                    let swallow = !foreground_is_current_process();
+                    state.consumed_key = Some(vk);
+                    state.consumed_key_swallowed = swallow;
+                    (true, swallow, Some(on_pressed))
+                } else {
+                    (false, false, None)
+                }
+            } else {
+                (false, false, None)
+            }
+        };
+        if let Some(on_pressed) = on_pressed {
+            on_pressed();
+        }
+        // Keep the app's own settings capture available when it is focused.
+        if consume && swallow {
+            return 1;
+        }
+        unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
+    }
+
+    fn foreground_is_current_process() -> bool {
+        let mut process_id = 0;
+        unsafe {
+            GetWindowThreadProcessId(GetForegroundWindow(), &mut process_id);
+        }
+        process_id == std::process::id()
+    }
+
+    fn matches_shortcut(binding: &InterceptedShortcut, key: u32, pressed_modifiers: u16) -> bool {
+        binding.key == key && active_modifier_mask(pressed_modifiers) == binding.modifiers
+    }
+
+    const ALT_LEFT: u16 = 1 << 0;
+    const ALT_RIGHT: u16 = 1 << 1;
+    const ALT_GENERIC: u16 = 1 << 2;
+    const CONTROL_LEFT: u16 = 1 << 3;
+    const CONTROL_RIGHT: u16 = 1 << 4;
+    const CONTROL_GENERIC: u16 = 1 << 5;
+    const SHIFT_LEFT: u16 = 1 << 6;
+    const SHIFT_RIGHT: u16 = 1 << 7;
+    const SHIFT_GENERIC: u16 = 1 << 8;
+    const SUPER_LEFT: u16 = 1 << 9;
+    const SUPER_RIGHT: u16 = 1 << 10;
+    const ALT: u8 = 1;
+    const CONTROL: u8 = 2;
+    const SHIFT: u8 = 4;
+    const SUPER: u8 = 8;
+
+    fn modifier_key(virtual_key: u32) -> Option<u16> {
+        match virtual_key as u16 {
+            VK_LMENU => Some(ALT_LEFT),
+            VK_RMENU => Some(ALT_RIGHT),
+            VK_MENU => Some(ALT_GENERIC),
+            VK_LCONTROL => Some(CONTROL_LEFT),
+            VK_RCONTROL => Some(CONTROL_RIGHT),
+            VK_CONTROL => Some(CONTROL_GENERIC),
+            VK_LSHIFT => Some(SHIFT_LEFT),
+            VK_RSHIFT => Some(SHIFT_RIGHT),
+            VK_SHIFT => Some(SHIFT_GENERIC),
+            VK_LWIN => Some(SUPER_LEFT),
+            VK_RWIN => Some(SUPER_RIGHT),
+            _ => None,
+        }
+    }
+
+    fn active_modifier_mask(pressed: u16) -> u8 {
+        let mut mask = 0;
+        if pressed & (ALT_LEFT | ALT_RIGHT | ALT_GENERIC) != 0 {
+            mask |= ALT;
+        }
+        if pressed & (CONTROL_LEFT | CONTROL_RIGHT | CONTROL_GENERIC) != 0 {
+            mask |= CONTROL;
+        }
+        if pressed & (SHIFT_LEFT | SHIFT_RIGHT | SHIFT_GENERIC) != 0 {
+            mask |= SHIFT;
+        }
+        if pressed & (SUPER_LEFT | SUPER_RIGHT) != 0 {
+            mask |= SUPER;
+        }
+        mask
+    }
+
+    fn modifier_mask(modifiers: HotKeyModifiers) -> u8 {
+        let mut mask = 0;
+        if modifiers.contains(HotKeyModifiers::ALT) {
+            mask |= ALT;
+        }
+        if modifiers.contains(HotKeyModifiers::CONTROL) {
+            mask |= CONTROL;
+        }
+        if modifiers.contains(HotKeyModifiers::SHIFT) {
+            mask |= SHIFT;
+        }
+        if modifiers.contains(HotKeyModifiers::META) {
+            mask |= SUPER;
+        }
+        mask
+    }
+
+    fn virtual_key(code: Code) -> Option<u32> {
+        let name = code.to_string();
+        if let Some(letter) = name.strip_prefix("Key")
+            && let [letter] = letter.as_bytes()
+            && letter.is_ascii_uppercase()
+        {
+            return Some((VK_A as u32) + u32::from(*letter - b'A'));
+        }
+        if let Some(digit) = name.strip_prefix("Digit")
+            && let [digit] = digit.as_bytes()
+            && digit.is_ascii_digit()
+        {
+            return Some((VK_0 as u32) + u32::from(*digit - b'0'));
+        }
+        if let Some(function_key) = name
+            .strip_prefix('F')
+            .and_then(|number| number.parse::<u32>().ok())
+            && (1..=12).contains(&function_key)
+        {
+            return Some((VK_F1 as u32) + function_key - 1);
+        }
+        match name.as_str() {
+            "Space" => Some(VK_SPACE as u32),
+            "ArrowUp" => Some(VK_UP as u32),
+            "ArrowDown" => Some(VK_DOWN as u32),
+            "ArrowLeft" => Some(VK_LEFT as u32),
+            "ArrowRight" => Some(VK_RIGHT as u32),
+            "PageUp" => Some(VK_PRIOR as u32),
+            "PageDown" => Some(VK_NEXT as u32),
+            "Home" => Some(VK_HOME as u32),
+            "End" => Some(VK_END as u32),
+            "Insert" => Some(VK_INSERT as u32),
+            "Enter" => Some(VK_RETURN as u32),
+            "Escape" => Some(VK_ESCAPE as u32),
+            "Tab" => Some(VK_TAB as u32),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn maps_page_down_to_its_windows_virtual_key() {
+        assert_eq!(virtual_key(Code::PageDown), Some(VK_NEXT as u32));
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn page_down_is_intercepted_only_with_the_configured_modifier() {
+        let binding = InterceptedShortcut {
+            key: VK_NEXT as u32,
+            modifiers: ALT,
+            on_pressed: Arc::new(|| {}),
+        };
+
+        assert!(!matches_shortcut(&binding, VK_NEXT as u32, 0));
+        assert!(matches_shortcut(&binding, VK_NEXT as u32, ALT_LEFT));
+        assert!(!matches_shortcut(
+            &binding,
+            VK_NEXT as u32,
+            ALT_LEFT | CONTROL_LEFT
+        ));
+    }
+
     pub async fn tray(tx: Sender<Command>) -> anyhow::Result<TrayIcon> {
         let menu = Menu::new();
         for (id, label) in [

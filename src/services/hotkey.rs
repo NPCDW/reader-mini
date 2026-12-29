@@ -67,8 +67,11 @@ pub fn to_accelerator(spec: &str) -> Option<String> {
 }
 
 use crate::config::Config;
-use global_hotkey::{GlobalHotKeyManager, hotkey::HotKey};
+#[cfg(not(windows))]
+use global_hotkey::GlobalHotKeyManager;
+use global_hotkey::hotkey::HotKey;
 use gpui::{Keystroke, Modifiers};
+use std::sync::Arc;
 
 pub fn normalize(spec: &str) -> String {
     if spec.trim() == "+" {
@@ -152,12 +155,17 @@ pub fn validate_reading(cfg: &Config) -> anyhow::Result<()> {
 
 #[derive(Default)]
 pub struct Binding {
+    #[cfg(not(windows))]
     manager: Option<GlobalHotKeyManager>,
     current: Option<HotKey>,
 }
 
 impl Binding {
-    pub fn bind(&mut self, spec: &str) -> anyhow::Result<()> {
+    pub fn bind(
+        &mut self,
+        spec: &str,
+        on_pressed: Arc<dyn Fn() + Send + Sync>,
+    ) -> anyhow::Result<()> {
         let acc =
             to_accelerator(spec).ok_or_else(|| anyhow::anyhow!("快捷键「{spec}」无法识别"))?;
         anyhow::ensure!(
@@ -168,23 +176,31 @@ impl Binding {
         if self.current == Some(new) {
             return Ok(());
         }
-        #[cfg(target_os = "linux")]
-        anyhow::ensure!(
-            std::env::var_os("DISPLAY").is_some(),
-            "全局快捷键需要 X11 或 XWayland"
-        );
-        if self.manager.is_none() {
-            self.manager = Some(GlobalHotKeyManager::new()?);
-        }
-        let manager = self.manager.as_ref().unwrap();
-        manager
-            .register(new)
-            .map_err(|e| anyhow::anyhow!("注册快捷键「{spec}」失败：{e}"))?;
-        if let Some(old) = self.current
-            && let Err(error) = manager.unregister(old)
+        #[cfg(windows)]
         {
-            let _ = manager.unregister(new);
-            return Err(error.into());
+            crate::platform::desktop::bind_global_hotkey(new, on_pressed)?;
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = on_pressed;
+            #[cfg(target_os = "linux")]
+            anyhow::ensure!(
+                std::env::var_os("DISPLAY").is_some(),
+                "全局快捷键需要 X11 或 XWayland"
+            );
+            if self.manager.is_none() {
+                self.manager = Some(GlobalHotKeyManager::new()?);
+            }
+            let manager = self.manager.as_ref().unwrap();
+            manager
+                .register(new)
+                .map_err(|e| anyhow::anyhow!("注册快捷键「{spec}」失败：{e}"))?;
+            if let Some(old) = self.current
+                && let Err(error) = manager.unregister(old)
+            {
+                let _ = manager.unregister(new);
+                return Err(error.into());
+            }
         }
         self.current = Some(new);
         Ok(())
@@ -201,6 +217,7 @@ mod tests {
         assert_eq!(to_accelerator("ctrl+shift+f12").unwrap(), "Ctrl+Shift+F12");
         assert_eq!(to_accelerator("Super+Space").unwrap(), "Super+Space");
         assert_eq!(to_accelerator("Ctrl+Alt+PgUp").unwrap(), "Ctrl+Alt+PageUp");
+        assert_eq!(to_accelerator("Alt+PgDn").unwrap(), "Alt+PageDown");
     }
 
     #[test]
