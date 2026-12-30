@@ -1,6 +1,6 @@
 [package]
 name = "reader-mini"
-version = "0.10.10"
+version = "0.10.11"
 edition = "2024"
 description = "A minimal desktop reader built with GPUI"
 license = "MIT"

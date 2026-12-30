@@ -6,14 +6,12 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::label::Label;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub struct Reader {
     library: Entity<Library>,
     focus: FocusHandle,
     shown: bool,
-    blur: Option<Task<()>>,
-    interacted: Instant,
     modifiers: Modifiers,
 }
 
@@ -25,7 +23,6 @@ impl Reader {
         cx.observe_window_activation(window, Self::activation)
             .detach();
         cx.observe_window_bounds(window, |this, window, cx| {
-            this.interacted = Instant::now();
             let size = window.viewport_size();
             let (width, height) = (f32::from(size.width), f32::from(size.height));
             this.library.update(cx, |l, cx| {
@@ -54,50 +51,24 @@ impl Reader {
             library,
             focus,
             shown: true,
-            blur: None,
-            interacted: Instant::now(),
             modifiers: Modifiers::default(),
         }
     }
 
     pub fn on_show(&mut self) {
         self.shown = true;
-        self.blur = None;
-        self.interacted = Instant::now();
     }
+
     pub fn on_hide(&mut self) {
         self.shown = false;
-        self.blur = None;
     }
 
     fn activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.blur = None;
         self.modifiers = Modifiers::default();
-        if window.is_window_active() || !self.shown || !self.library.read(cx).cfg.close_on_blur {
-            return;
+        let library = self.library.read(cx);
+        if self.shown && !window.is_window_active() && library.cfg.close_on_blur {
+            let _ = library.commands.try_send(Command::Hide);
         }
-        self.blur = Some(cx.spawn_in(window, async |this, cx| {
-            // 窗口管理器在拖动、缩放和重新映射时可能短暂转移焦点。
-            loop {
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                let done = this
-                    .update_in(cx, |this, window, cx| {
-                        let l = this.library.read(cx);
-                        if window.is_window_active() || !this.shown || !l.cfg.close_on_blur {
-                            return true;
-                        }
-                        if this.interacted.elapsed() < Duration::from_millis(800) {
-                            return false;
-                        }
-                        let _ = l.commands.try_send(Command::Hide);
-                        true
-                    })
-                    .unwrap_or(true);
-                if done {
-                    break;
-                }
-            }
-        }));
     }
 
     fn key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
@@ -120,7 +91,7 @@ impl Reader {
         })
     }
 
-    fn resize_handles(&self, cx: &Context<Self>) -> Vec<Div> {
+    fn resize_handles() -> Vec<Div> {
         use CursorStyle::*;
         use ResizeEdge::*;
         // Keep the hit areas inside the client region so all edges and corners
@@ -169,11 +140,10 @@ impl Reader {
         .map(|(edge, cursor, handle)| {
             handle.absolute().occlude().cursor(cursor).on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, window, cx| {
-                    this.interacted = Instant::now();
+                move |_, window, cx| {
                     cx.stop_propagation();
                     desktop::drag(window, Some(edge));
-                }),
+                },
             )
         })
         .collect()
@@ -283,14 +253,10 @@ impl Render for Reader {
                             .truncate()
                             .cursor_move()
                             .child(format!("⠿  {title}"))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    this.interacted = Instant::now();
-                                    cx.stop_propagation();
-                                    desktop::drag(window, None);
-                                }),
-                            ),
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                cx.stop_propagation();
+                                desktop::drag(window, None);
+                            }),
                     )
                     .child(
                         action("close", "×".into())
@@ -344,6 +310,6 @@ impl Render for Reader {
                         ),
                 )
             })
-            .children(self.resize_handles(cx))
+            .children(Self::resize_handles())
     }
 }
