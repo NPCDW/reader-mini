@@ -66,12 +66,13 @@ pub fn to_accelerator(spec: &str) -> Option<String> {
     Some(mods.join("+"))
 }
 
+use crate::app::Command;
 use crate::config::Config;
+use async_channel::Sender;
 #[cfg(not(windows))]
 use global_hotkey::GlobalHotKeyManager;
 use global_hotkey::hotkey::HotKey;
 use gpui::{Keystroke, Modifiers};
-use std::sync::Arc;
 
 pub fn normalize(spec: &str) -> String {
     if spec.trim() == "+" {
@@ -163,11 +164,7 @@ pub struct Binding {
 }
 
 impl Binding {
-    pub fn bind(
-        &mut self,
-        spec: &str,
-        on_pressed: Arc<dyn Fn() + Send + Sync>,
-    ) -> anyhow::Result<()> {
+    pub fn bind(&mut self, spec: &str, commands: Sender<Command>) -> anyhow::Result<()> {
         let acc =
             to_accelerator(spec).ok_or_else(|| anyhow::anyhow!("快捷键「{spec}」无法识别"))?;
         anyhow::ensure!(
@@ -180,13 +177,11 @@ impl Binding {
         }
         #[cfg(windows)]
         {
-            self._registration = Some(crate::platform::desktop::bind_global_hotkey(
-                new, on_pressed,
-            )?);
+            self._registration = Some(crate::platform::desktop::bind_global_hotkey(new, commands)?);
         }
         #[cfg(not(windows))]
         {
-            let _ = on_pressed;
+            let _ = commands;
             #[cfg(target_os = "linux")]
             anyhow::ensure!(
                 std::env::var_os("DISPLAY").is_some(),

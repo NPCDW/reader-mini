@@ -5505,7 +5505,6 @@ dependencies = [
  "gpui_platform",
  "image",
  "ksni",
- "log",
  "raw-window-handle",
  "reqwest 0.13.6",
  "serde",

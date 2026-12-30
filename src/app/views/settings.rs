@@ -222,17 +222,11 @@ impl Library {
     ) -> anyhow::Result<()> {
         let rebind = self.cfg.hotkey != next.hotkey;
         if rebind {
-            self.binding.bind(
-                &next.hotkey,
-                super::super::hotkey_action(self.commands.clone()),
-            )?;
+            self.binding.bind(&next.hotkey, self.commands.clone())?;
         }
         if let Err(e) = next.save() {
             if rebind {
-                let _ = self.binding.bind(
-                    &self.cfg.hotkey,
-                    super::super::hotkey_action(self.commands.clone()),
-                );
+                let _ = self.binding.bind(&self.cfg.hotkey, self.commands.clone());
             }
             return Err(e);
         }

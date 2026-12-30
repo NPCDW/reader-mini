@@ -23,9 +23,9 @@ pub(crate) struct GlobalHotkeyRegistration {
 #[cfg(windows)]
 pub(crate) fn bind_global_hotkey(
     hotkey: HotKey,
-    on_pressed: Arc<dyn Fn() + Send + Sync>,
+    commands: Sender<Command>,
 ) -> anyhow::Result<GlobalHotkeyRegistration> {
-    native::bind_global_hotkey(hotkey, on_pressed).map(|registration| GlobalHotkeyRegistration {
+    native::bind_global_hotkey(hotkey, commands).map(|registration| GlobalHotkeyRegistration {
         _registration: registration,
     })
 }
@@ -214,8 +214,17 @@ pub(crate) fn launch(cx: &mut App) {
                         });
                         // Activation can synchronously dispatch input back into GPUI.
                         #[cfg(windows)]
-                        let shown = shown.and_then(|hwnd| hwnd).map(native::show_reader);
-                        visible = shown.is_ok();
+                        let shown = shown.and_then(|hwnd| hwnd).and_then(native::show_reader);
+                        match shown {
+                            Ok(()) => visible = true,
+                            Err(error) => {
+                                eprintln!("显示阅读窗口失败：{error:#}");
+                                visible = false;
+                                let _ = handle.update(cx, |root, _, cx| {
+                                    reader_view(root).update(cx, |reader, _| reader.on_hide());
+                                });
+                            }
+                        }
                     }
                 }
                 Command::Hide | Command::Close => {
@@ -394,13 +403,16 @@ mod native {
     use global_hotkey::hotkey::{Code, Modifiers as HotKeyModifiers};
     use gpui::Pixels;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use std::thread::JoinHandle;
+    use std::ptr::null_mut;
     use tray_icon::{
         MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
         menu::{Menu, MenuEvent, MenuItem},
     };
     use windows_sys::Win32::{
-        Foundation::{ERROR_HOTKEY_ALREADY_REGISTERED, GetLastError, HWND, POINT, SetLastError},
+        Foundation::{
+            ERROR_CLASS_ALREADY_EXISTS, ERROR_HOTKEY_ALREADY_REGISTERED, GetLastError, HWND,
+            LPARAM, LRESULT, POINT, SetLastError, WPARAM,
+        },
         Graphics::{
             Dwm::{
                 DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
@@ -409,7 +421,7 @@ mod native {
             },
             Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint},
         },
-        System::Threading::GetCurrentThreadId,
+        System::LibraryLoader::GetModuleHandleW,
         UI::{
             Controls::MARGINS,
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
@@ -417,103 +429,118 @@ mod native {
             WindowsAndMessaging::*,
         },
     };
+    use windows_sys::core::w;
 
     const HOTKEY_ID: i32 = 1;
 
     pub(super) struct Registration {
-        thread_id: u32,
-        thread: Option<JoinHandle<()>>,
+        hwnd: HWND,
+        _commands: Box<Sender<Command>>,
     }
 
     impl Drop for Registration {
         fn drop(&mut self) {
-            let posted = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0) };
-            if posted == 0 {
-                log::warn!(
-                    "global hotkey: could not stop its thread: {}",
-                    std::io::Error::last_os_error()
-                );
-                return;
-            }
-            if let Some(thread) = self.thread.take() {
-                let _ = thread.join();
+            // Detach the sender before its storage is released.
+            unsafe {
+                UnregisterHotKey(self.hwnd, HOTKEY_ID);
+                SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+                DestroyWindow(self.hwnd);
             }
         }
     }
 
-    // RegisterHotKey belongs to the thread that registers it. A dedicated message-loop thread
-    // receives WM_HOTKEY and keeps Windows from dispatching the registered chord to other apps.
+    // Receive WM_HOTKEY on the reader's UI thread so its input queue can use the
+    // foreground activation permission that Windows grants for the shortcut.
     pub(super) fn bind_global_hotkey(
         hotkey: HotKey,
-        on_pressed: Arc<dyn Fn() + Send + Sync>,
+        commands: Sender<Command>,
     ) -> anyhow::Result<Registration> {
         let key = virtual_key(hotkey.key)
             .ok_or_else(|| anyhow::anyhow!("Windows 不支持全局快捷键主键 {}", hotkey.key))?;
-        let modifiers = modifier_mask(hotkey.mods);
-        register_hotkey(modifiers, key, on_pressed)
-    }
-
-    fn register_hotkey(
-        modifiers: HOT_KEY_MODIFIERS,
-        key: u32,
-        on_pressed: Arc<dyn Fn() + Send + Sync>,
-    ) -> anyhow::Result<Registration> {
-        let (ready_tx, ready_rx) = async_channel::bounded::<Result<u32, String>>(1);
-        let thread = std::thread::Builder::new()
-            .name("global-hotkey".into())
-            .spawn(move || run_hotkey_thread(modifiers, key, on_pressed, ready_tx))?;
-        match ready_rx.recv_blocking() {
-            Ok(Ok(thread_id)) => Ok(Registration {
-                thread_id,
-                thread: Some(thread),
-            }),
-            Ok(Err(error)) => {
-                let _ = thread.join();
-                Err(anyhow::anyhow!(error))
-            }
-            Err(_) => {
-                let _ = thread.join();
-                Err(anyhow::anyhow!("Windows 全局快捷键线程意外结束"))
-            }
-        }
-    }
-
-    fn run_hotkey_thread(
-        mut modifiers: HOT_KEY_MODIFIERS,
-        key: u32,
-        on_pressed: Arc<dyn Fn() + Send + Sync>,
-        ready: async_channel::Sender<Result<u32, String>>,
-    ) {
-        modifiers |= MOD_NOREPEAT;
-        let mut message = MSG::default();
-        unsafe {
-            PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
-        }
-        if unsafe { RegisterHotKey(std::ptr::null_mut(), HOTKEY_ID, modifiers, key) } == 0 {
+        let modifiers = modifier_mask(hotkey.mods) | MOD_NOREPEAT;
+        let commands = Box::new(commands);
+        let hwnd = create_hotkey_window(&commands)?;
+        if unsafe { RegisterHotKey(hwnd, HOTKEY_ID, modifiers, key) } == 0 {
             let error = unsafe { GetLastError() };
-            let message = if error == ERROR_HOTKEY_ALREADY_REGISTERED {
-                "全局快捷键已被其他程序占用".into()
-            } else {
-                format!(
-                    "RegisterHotKey 失败：{}",
-                    std::io::Error::from_raw_os_error(error as i32)
-                )
-            };
-            let _ = ready.send_blocking(Err(message));
-            return;
-        }
-        let _ = ready.send_blocking(Ok(unsafe { GetCurrentThreadId() }));
-        while unsafe { GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) } > 0 {
-            if message.message == WM_HOTKEY && message.wParam == HOTKEY_ID as usize {
-                on_pressed();
-            }
-        }
-        if unsafe { UnregisterHotKey(std::ptr::null_mut(), HOTKEY_ID) } == 0 {
-            log::debug!(
-                "global hotkey: could not unregister: {}",
-                std::io::Error::last_os_error()
+            unsafe { DestroyWindow(hwnd) };
+            anyhow::ensure!(
+                error != ERROR_HOTKEY_ALREADY_REGISTERED,
+                "全局快捷键已被其他程序占用"
+            );
+            anyhow::bail!(
+                "RegisterHotKey 失败：{}",
+                std::io::Error::from_raw_os_error(error as i32)
             );
         }
+        Ok(Registration {
+            hwnd,
+            _commands: commands,
+        })
+    }
+
+    // The sender must stay at a stable address until the message window is destroyed.
+    fn create_hotkey_window(commands: &Sender<Command>) -> anyhow::Result<HWND> {
+        let class_name = w!("reader-mini.hotkey");
+        let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(hotkey_window_proc),
+            hInstance: instance,
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        if unsafe { RegisterClassW(&class) } == 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() != Some(ERROR_CLASS_ALREADY_EXISTS as i32) {
+                anyhow::bail!("注册快捷键窗口类失败：{error}");
+            }
+        }
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                class_name,
+                std::ptr::null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                null_mut(),
+                instance,
+                std::ptr::from_ref(commands).cast(),
+            )
+        };
+        anyhow::ensure!(
+            !hwnd.is_null(),
+            "创建快捷键窗口失败：{}",
+            std::io::Error::last_os_error()
+        );
+        Ok(hwnd)
+    }
+
+    unsafe extern "system" fn hotkey_window_proc(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match message {
+            WM_NCCREATE => unsafe {
+                let create = &*(lparam as *const CREATESTRUCTW);
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, create.lpCreateParams as isize);
+            },
+            WM_HOTKEY if wparam == HOTKEY_ID as usize => {
+                let commands = unsafe {
+                    (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Sender<Command>).as_ref()
+                };
+                if let Some(commands) = commands {
+                    let _ = commands.try_send(Command::Toggle);
+                }
+                return 0;
+            }
+            _ => {}
+        }
+        unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
     }
 
     fn modifier_mask(modifiers: HotKeyModifiers) -> HOT_KEY_MODIFIERS {
@@ -741,7 +768,7 @@ mod native {
         }
         Ok(())
     }
-    pub(super) fn show_reader(hwnd: HWND) {
+    pub(super) fn show_reader(hwnd: HWND) -> anyhow::Result<()> {
         // GPUI 的 activate_window() 会用 SendInput 模拟 Alt 按下和松开来激活窗口。
         // Alt+PgDn 触发显示时，模拟的 Alt 松开会清除用户仍按住的 Alt 状态，
         // 使后续 PgDn 无法继续触发全局快捷键。这里直接用 Win32 显示并激活窗口，
@@ -752,11 +779,15 @@ mod native {
                 if IsIconic(hwnd) != 0 {
                     SW_RESTORE
                 } else {
-                    SW_SHOW
+                    SW_SHOWNA
                 },
             );
-            SetForegroundWindow(hwnd);
+            if SetForegroundWindow(hwnd) == 0 && GetForegroundWindow() != hwnd {
+                ShowWindow(hwnd, SW_HIDE);
+                anyhow::bail!("Windows 拒绝将阅读窗口设为前台窗口");
+            }
         }
+        Ok(())
     }
 
     pub fn drag(window: &gpui::Window, edge: Option<ResizeEdge>) {
@@ -844,6 +875,26 @@ mod native {
             fn drop(&mut self) {
                 unsafe { DestroyWindow(self.0) };
             }
+        }
+
+        #[test]
+        fn hotkey_window_dispatches_one_toggle_per_message() {
+            let (commands, receiver) = async_channel::unbounded();
+            let window = TestWindow(create_hotkey_window(&commands).unwrap());
+            let mut message = MSG::default();
+            unsafe {
+                assert_ne!(PostMessageW(window.0, WM_HOTKEY, HOTKEY_ID as usize, 0), 0);
+                assert_ne!(
+                    PeekMessageW(&mut message, window.0, WM_HOTKEY, WM_HOTKEY, PM_REMOVE),
+                    0
+                );
+                DispatchMessageW(&message);
+            }
+            assert!(matches!(receiver.try_recv(), Ok(Command::Toggle)));
+            assert_eq!(
+                receiver.try_recv().err(),
+                Some(async_channel::TryRecvError::Empty)
+            );
         }
 
         #[test]

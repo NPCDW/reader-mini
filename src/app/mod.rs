@@ -7,7 +7,7 @@ use crate::{
 };
 use async_channel::Sender;
 use gpui::{Context, Task};
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 pub(crate) mod views;
 
@@ -20,12 +20,6 @@ pub(crate) enum Command {
     Hide,
     Close,
     Quit,
-}
-
-fn hotkey_action(commands: Sender<Command>) -> Arc<dyn Fn() + Send + Sync> {
-    Arc::new(move || {
-        let _ = commands.try_send(Command::Toggle);
-    })
 }
 
 pub(crate) fn find_book<'a>(books: &'a [Book], url: &str) -> Option<&'a Book> {
@@ -109,10 +103,7 @@ impl Library {
             pending_save: None,
             pending_size: None,
         };
-        if let Err(e) = this
-            .binding
-            .bind(&this.cfg.hotkey, hotkey_action(this.commands.clone()))
-        {
+        if let Err(e) = this.binding.bind(&this.cfg.hotkey, this.commands.clone()) {
             this.error(e.to_string(), cx);
         }
         this.refresh(true, cx);
