@@ -66,7 +66,7 @@ impl Reader {
     fn activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.modifiers = Modifiers::default();
         let library = self.library.read(cx);
-        if self.shown && !window.is_window_active() && library.cfg.close_on_blur {
+        if self.shown && library.cfg.close_on_blur && !desktop::is_window_active(window) {
             let _ = library.commands.try_send(Command::Hide);
         }
     }

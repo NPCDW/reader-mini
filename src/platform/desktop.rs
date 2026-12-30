@@ -293,6 +293,13 @@ fn hide(window: &mut Window) -> bool {
 
 pub use native::drag;
 
+pub(crate) fn is_window_active(window: &Window) -> bool {
+    let active = window.is_window_active();
+    #[cfg(target_os = "linux")]
+    let active = active || native::has_input_focus(window).unwrap_or(false);
+    active
+}
+
 #[cfg(target_os = "linux")]
 mod native {
     use super::*;
@@ -359,6 +366,16 @@ mod native {
             window.start_window_move();
         }
     }
+    // X11 抓取全局快捷键时会发送 FocusOut，但输入焦点仍在阅读窗口。
+    // 此时若先自动收起，接下来的 Toggle 就会把窗口重新打开。
+    pub(super) fn has_input_focus(window: &gpui::Window) -> anyhow::Result<bool> {
+        let RawWindowHandle::Xcb(handle) = HasWindowHandle::window_handle(window)?.as_raw() else {
+            return Ok(false);
+        };
+        let (conn, _) = x11rb::connect(None)?;
+        Ok(conn.get_input_focus()?.reply()?.focus == handle.window.get())
+    }
+
     pub fn visible(window: &gpui::Window, show: bool, reader: bool) -> anyhow::Result<()> {
         let RawWindowHandle::Xcb(handle) = HasWindowHandle::window_handle(window)?.as_raw() else {
             anyhow::ensure!(show, "Wayland");
