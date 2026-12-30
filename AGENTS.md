@@ -6,7 +6,7 @@
 
 ## Architecture and ownership
 
-- When implementing or changing a feature, inspect the corresponding implementation in `/root/Arke` first and use it as a reference for behavior and design.
+- When implementing or changing a feature, inspect the corresponding implementation in `/root/zed` first and use it as a reference for behavior and design.
 - `src/main.rs` initializes the Tokio runtime, GPUI application, assets, and platform windowing. Keep product state and feature behavior in the application modules.
 - `src/app/mod.rs` owns the shared `Library` state through `Entity<Library>` and coordinates book loading, reader lifecycle, settings, and progress.
 - `src/app/views/` contains GPUI views. Views read entity state and route user actions through GPUI callbacks.
