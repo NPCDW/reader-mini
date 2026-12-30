@@ -139,6 +139,9 @@ pub(crate) fn launch(cx: &mut App) {
                 .ok()
                 .unwrap()
         });
+        cx.update(|cx| {
+            library.update(cx, |library, cx| library.check_for_updates(cx));
+        });
         let tray = native::tray(tx.clone())
             .await
             .map_err(|e| eprintln!("托盘不可用：{e}"))
