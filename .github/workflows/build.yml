@@ -70,14 +70,14 @@ jobs:
         env:
           CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
         run: |
-          cargo packager --release --formats deb
-          cargo packager --release --formats appimage
+          cargo packager --release --formats deb --password ""
+          cargo packager --release --formats appimage --password ""
 
       - name: Package Windows release
         if: matrix.os == 'windows'
         env:
           CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
-        run: cargo packager --release --formats nsis
+        run: cargo packager --release --formats nsis --password ""
 
       - uses: actions/upload-artifact@v4
         with:
