@@ -66,8 +66,9 @@ fn open_reader(cx: &mut App, library: Entity<Library>) -> Task<anyhow::Result<Wi
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
             window_decorations: Some(WindowDecorations::Client),
-            #[cfg(windows)]
-            kind: WindowKind::PopUp,
+            // A reader is a regular window. Popup windows are kept above all other windows
+            // by GPUI on some platforms, which is not appropriate for the reader.
+            kind: WindowKind::Normal,
             is_minimizable: false,
             window_min_size: Some(size(px(260.), px(200.))),
             ..Default::default()
