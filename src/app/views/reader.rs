@@ -123,10 +123,8 @@ impl Reader {
     fn resize_handles(&self, cx: &Context<Self>) -> Vec<Div> {
         use CursorStyle::*;
         use ResizeEdge::*;
-        // Keep the hit areas inside the client region. Windows leaves a native
-        // frame inset around client-decorated windows, so a narrow handle can
-        // otherwise end up entirely under the non-client area on the right and
-        // bottom edges.
+        // Keep the hit areas inside the client region so all edges and corners
+        // remain reachable without relying on a native window frame.
         let edge = px(8.);
         let corner = px(14.);
         [
@@ -278,13 +276,18 @@ impl Render for Reader {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .items_center()
                             .truncate()
                             .cursor_move()
                             .child(format!("⠿  {title}"))
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, _, window, _| {
+                                cx.listener(|this, _, window, cx| {
                                     this.interacted = Instant::now();
+                                    cx.stop_propagation();
                                     desktop::drag(window, None);
                                 }),
                             ),

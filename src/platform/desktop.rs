@@ -64,7 +64,7 @@ fn open_reader(cx: &mut App, library: Entity<Library>) -> Task<anyhow::Result<Wi
         size(px(reader_width.max(260.)), px(reader_height.max(200.))),
         cx,
     );
-    cx.open_window(
+    let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
@@ -73,20 +73,34 @@ fn open_reader(cx: &mut App, library: Entity<Library>) -> Task<anyhow::Result<Wi
             // by GPUI on some platforms, which is not appropriate for the reader.
             kind: WindowKind::Normal,
             is_minimizable: false,
+            // Apply the Windows tool-window style before the shell sees the reader.
+            show: !cfg!(windows),
             window_min_size: Some(size(px(260.), px(200.))),
             ..Default::default()
         },
         move |window, cx| {
             window.set_window_title("reader");
-            #[cfg(windows)]
-            if let Err(error) = native::remove_shadow(window) {
-                eprintln!("禁用阅读窗口阴影：{error:#}");
-            }
             intercept_close(window, cx, commands, Command::Close);
             let reader = cx.new(|cx| Reader::new(library, window, cx));
             cx.new(|cx| Root::new(reader, window, cx))
         },
-    )
+    );
+    #[cfg(not(windows))]
+    {
+        opened
+    }
+    #[cfg(windows)]
+    cx.spawn(async move |cx| {
+        let handle = opened.await?;
+        let hwnd = handle.update(cx, |_, window, _| native::hwnd(window))??;
+        // Changing the frame sends synchronous resize messages. Let GPUI finish
+        // opening the window and release its App borrow before doing so.
+        if let Err(error) = native::configure_reader(hwnd) {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+            return Err(error);
+        }
+        Ok(handle)
+    })
 }
 
 pub(crate) fn launch(cx: &mut App) {
@@ -374,10 +388,14 @@ mod native {
         menu::{Menu, MenuEvent, MenuItem},
     };
     use windows_sys::Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
-        Graphics::Dwm::{DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY, DwmSetWindowAttribute},
+        Foundation::{GetLastError, HWND, LPARAM, LRESULT, POINT, SetLastError, WPARAM},
+        Graphics::Dwm::{
+            DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
+            DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmExtendFrameIntoClientArea,
+            DwmSetWindowAttribute,
+        },
         System::LibraryLoader::GetModuleHandleW,
-        UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        UI::{Controls::MARGINS, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     };
 
     struct InterceptedShortcut {
@@ -668,15 +686,73 @@ mod native {
     pub fn active(_: &TrayIcon) -> bool {
         true
     }
-    fn hwnd(window: &Window) -> anyhow::Result<HWND> {
+    pub(super) fn hwnd(window: &Window) -> anyhow::Result<HWND> {
         let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window)?.as_raw()
         else {
             anyhow::bail!("无效窗口")
         };
         Ok(handle.hwnd.get() as HWND)
     }
-    pub fn remove_shadow(window: &Window) -> anyhow::Result<()> {
-        let hwnd = hwnd(window)?;
+    pub(super) fn configure_reader(hwnd: HWND) -> anyhow::Result<()> {
+        // Preserve renderer-specific flags such as WS_EX_NOREDIRECTIONBITMAP.
+        // WS_EX_APPWINDOW forces a taskbar button even for a tool window.
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+        let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+        set_window_style(hwnd, GWL_STYLE, (style & !WS_OVERLAPPEDWINDOW) | WS_POPUP)?;
+        set_window_style(
+            hwnd,
+            GWL_EXSTYLE,
+            (ex_style
+                & !(WS_EX_APPWINDOW
+                    | WS_EX_TOPMOST
+                    | WS_EX_WINDOWEDGE
+                    | WS_EX_CLIENTEDGE
+                    | WS_EX_DLGMODALFRAME
+                    | WS_EX_STATICEDGE))
+                | WS_EX_TOOLWINDOW,
+        )?;
+        if let Err(error) = remove_shadow(hwnd) {
+            eprintln!("禁用阅读窗口阴影：{error:#}");
+        }
+        // Flush Windows' cached non-client metrics and explicitly use the normal
+        // Z order. This runs outside a GPUI update so WM_SIZE can reflow the view.
+        anyhow::ensure!(
+            unsafe {
+                SetWindowPos(
+                    hwnd,
+                    HWND_NOTOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                )
+            } != 0,
+            "更新阅读窗口边框失败：{}",
+            std::io::Error::last_os_error()
+        );
+        Ok(())
+    }
+
+    fn set_window_style(
+        hwnd: HWND,
+        index: WINDOW_LONG_PTR_INDEX,
+        value: u32,
+    ) -> anyhow::Result<()> {
+        // A zero return value is also a valid previous style.
+        unsafe {
+            SetLastError(0);
+            let previous = SetWindowLongPtrW(hwnd, index, value as isize);
+            anyhow::ensure!(
+                previous != 0 || GetLastError() == 0,
+                "设置阅读窗口样式失败：{}",
+                std::io::Error::last_os_error()
+            );
+        }
+        Ok(())
+    }
+
+    fn remove_shadow(hwnd: HWND) -> anyhow::Result<()> {
         let policy = DWMNCRP_DISABLED;
         // SAFETY: DWM reads the four-byte policy value during the call, and hwnd is valid.
         let result = unsafe {
@@ -688,6 +764,25 @@ mod native {
             )
         };
         anyhow::ensure!(result >= 0, "DwmSetWindowAttribute 失败：{result:#x}");
+        // Clear any extended glass frame. Newer Windows versions also expose
+        // rounded-corner and border attributes; older versions may reject them.
+        unsafe {
+            DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default());
+            let corner = DWMWCP_DONOTROUND;
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                (&corner as *const i32).cast(),
+                std::mem::size_of_val(&corner) as u32,
+            );
+            let border = DWMWA_COLOR_NONE;
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR as u32,
+                (&border as *const u32).cast(),
+                std::mem::size_of_val(&border) as u32,
+            );
+        }
         Ok(())
     }
     pub fn visible(window: &Window, show: bool, _: bool) -> anyhow::Result<()> {
@@ -698,9 +793,12 @@ mod native {
         Ok(())
     }
     pub fn drag(window: &gpui::Window, edge: Option<ResizeEdge>) {
-        let Ok(hwnd) = hwnd(window) else {
-            return;
-        };
+        if let Err(error) = hwnd(window).and_then(|hwnd| begin_drag(hwnd, edge)) {
+            eprintln!("移动或缩放阅读窗口失败：{error:#}");
+        }
+    }
+
+    fn begin_drag(hwnd: HWND, edge: Option<ResizeEdge>) -> anyhow::Result<()> {
         let action = match edge {
             None => SC_MOVE | HTCAPTION,
             Some(edge) => {
@@ -719,14 +817,117 @@ mod native {
         };
         let mut cursor = POINT { x: 0, y: 0 };
         // WM_SYSCOMMAND uses screen coordinates to anchor its interactive move/size loop.
-        if unsafe { GetCursorPos(&mut cursor) } == 0 {
-            return;
-        }
+        anyhow::ensure!(
+            unsafe { GetCursorPos(&mut cursor) } != 0,
+            "获取鼠标屏幕坐标失败：{}",
+            std::io::Error::last_os_error()
+        );
         let position = ((cursor.y as u16 as u32) << 16 | cursor.x as u16 as u32) as isize;
-        // The system move/size loop must start while the initiating mouse button is
-        // still down. Sending the command synchronously keeps that input context.
+        // GPUI captures the mouse on button-down. Release it so DefWindowProc can
+        // own the move/size loop, then queue the command so GPUI's input callback
+        // and App borrow have unwound before resize and repaint callbacks run.
         unsafe {
-            SendMessageW(hwnd, WM_SYSCOMMAND, action as usize, position);
+            ReleaseCapture();
+            anyhow::ensure!(
+                PostMessageW(hwnd, WM_SYSCOMMAND, action as usize, position) != 0,
+                "投递系统移动或缩放命令失败：{}",
+                std::io::Error::last_os_error()
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod window_tests {
+        use super::*;
+        use windows_sys::{Win32::Foundation::RECT, core::w};
+
+        struct TestWindow(HWND);
+
+        impl TestWindow {
+            fn new() -> Self {
+                let hwnd = unsafe {
+                    CreateWindowExW(
+                        WS_EX_APPWINDOW | WS_EX_WINDOWEDGE | WS_EX_NOREDIRECTIONBITMAP,
+                        w!("STATIC"),
+                        w!("reader window test"),
+                        WS_OVERLAPPEDWINDOW,
+                        0,
+                        0,
+                        411,
+                        454,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null(),
+                    )
+                };
+                assert!(!hwnd.is_null(), "{}", std::io::Error::last_os_error());
+                Self(hwnd)
+            }
+        }
+
+        impl Drop for TestWindow {
+            fn drop(&mut self) {
+                unsafe { DestroyWindow(self.0) };
+            }
+        }
+
+        #[test]
+        fn reader_is_a_hidden_borderless_tool_window_in_normal_z_order() {
+            let window = TestWindow::new();
+            configure_reader(window.0).unwrap();
+            let style = unsafe { GetWindowLongPtrW(window.0, GWL_STYLE) } as u32;
+            let ex_style = unsafe { GetWindowLongPtrW(window.0, GWL_EXSTYLE) } as u32;
+            assert_ne!(style & WS_POPUP, 0);
+            assert_eq!(style & WS_OVERLAPPEDWINDOW, 0);
+            assert_eq!(style & WS_VISIBLE, 0);
+            assert_ne!(ex_style & WS_EX_TOOLWINDOW, 0);
+            assert_ne!(ex_style & WS_EX_NOREDIRECTIONBITMAP, 0);
+            assert_eq!(ex_style & (WS_EX_APPWINDOW | WS_EX_TOPMOST), 0);
+            let mut outer = RECT::default();
+            let mut client = RECT::default();
+            unsafe {
+                assert_ne!(GetWindowRect(window.0, &mut outer), 0);
+                assert_ne!(GetClientRect(window.0, &mut client), 0);
+            }
+            assert_eq!(outer.right - outer.left, client.right);
+            assert_eq!(outer.bottom - outer.top, client.bottom);
+        }
+
+        #[test]
+        fn move_and_all_resize_edges_release_capture_and_queue_the_system_command() {
+            let window = TestWindow::new();
+            configure_reader(window.0).unwrap();
+            for (edge, action) in [
+                (None, SC_MOVE | HTCAPTION),
+                (Some(ResizeEdge::Left), SC_SIZE | WMSZ_LEFT),
+                (Some(ResizeEdge::Right), SC_SIZE | WMSZ_RIGHT),
+                (Some(ResizeEdge::Top), SC_SIZE | WMSZ_TOP),
+                (Some(ResizeEdge::Bottom), SC_SIZE | WMSZ_BOTTOM),
+                (Some(ResizeEdge::TopLeft), SC_SIZE | WMSZ_TOPLEFT),
+                (Some(ResizeEdge::TopRight), SC_SIZE | WMSZ_TOPRIGHT),
+                (Some(ResizeEdge::BottomLeft), SC_SIZE | WMSZ_BOTTOMLEFT),
+                (Some(ResizeEdge::BottomRight), SC_SIZE | WMSZ_BOTTOMRIGHT),
+            ] {
+                unsafe { SetCapture(window.0) };
+                begin_drag(window.0, edge).unwrap();
+                assert!(unsafe { GetCapture() }.is_null());
+                let mut message = MSG::default();
+                assert_ne!(
+                    unsafe {
+                        PeekMessageW(
+                            &mut message,
+                            window.0,
+                            WM_SYSCOMMAND,
+                            WM_SYSCOMMAND,
+                            PM_REMOVE,
+                        )
+                    },
+                    0
+                );
+                assert_eq!(message.wParam, action as usize);
+            }
         }
     }
 }
