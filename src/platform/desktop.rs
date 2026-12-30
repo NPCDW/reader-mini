@@ -408,7 +408,6 @@ mod native {
     struct KeyboardHookState {
         hook: usize,
         binding: Option<InterceptedShortcut>,
-        pressed_modifier_keys: u16,
         consumed_key: Option<u32>,
         consumed_key_swallowed: bool,
     }
@@ -461,14 +460,7 @@ mod native {
         let (consume, swallow, on_pressed) = {
             let mut state = keyboard_hook_state().lock().unwrap();
             let vk = event.vkCode;
-            if let Some(physical_key) = modifier_key(vk) {
-                if key_up {
-                    state.pressed_modifier_keys &= !physical_key;
-                } else if key_down {
-                    state.pressed_modifier_keys |= physical_key;
-                }
-                (false, false, None)
-            } else if state.consumed_key == Some(vk) {
+            if state.consumed_key == Some(vk) {
                 let swallow = state.consumed_key_swallowed;
                 if key_up {
                     state.consumed_key = None;
@@ -476,7 +468,13 @@ mod native {
                 (true, swallow, None)
             } else if key_down {
                 let on_pressed = state.binding.as_ref().and_then(|binding| {
-                    if matches_shortcut(binding, vk, state.pressed_modifier_keys) {
+                    if binding.key != vk {
+                        return None;
+                    }
+                    let modifiers = event_modifiers(event.flags, |key| unsafe {
+                        GetAsyncKeyState(i32::from(key)) < 0
+                    });
+                    if matches_shortcut(binding, vk, modifiers) {
                         Some(binding.on_pressed.clone())
                     } else {
                         None
@@ -512,55 +510,28 @@ mod native {
         process_id == std::process::id()
     }
 
-    fn matches_shortcut(binding: &InterceptedShortcut, key: u32, pressed_modifiers: u16) -> bool {
-        binding.key == key && active_modifier_mask(pressed_modifiers) == binding.modifiers
+    fn matches_shortcut(binding: &InterceptedShortcut, key: u32, modifiers: u8) -> bool {
+        binding.key == key && modifiers == binding.modifiers
     }
 
-    const ALT_LEFT: u16 = 1 << 0;
-    const ALT_RIGHT: u16 = 1 << 1;
-    const ALT_GENERIC: u16 = 1 << 2;
-    const CONTROL_LEFT: u16 = 1 << 3;
-    const CONTROL_RIGHT: u16 = 1 << 4;
-    const CONTROL_GENERIC: u16 = 1 << 5;
-    const SHIFT_LEFT: u16 = 1 << 6;
-    const SHIFT_RIGHT: u16 = 1 << 7;
-    const SHIFT_GENERIC: u16 = 1 << 8;
-    const SUPER_LEFT: u16 = 1 << 9;
-    const SUPER_RIGHT: u16 = 1 << 10;
     const ALT: u8 = 1;
     const CONTROL: u8 = 2;
     const SHIFT: u8 = 4;
     const SUPER: u8 = 8;
 
-    fn modifier_key(virtual_key: u32) -> Option<u16> {
-        match virtual_key as u16 {
-            VK_LMENU => Some(ALT_LEFT),
-            VK_RMENU => Some(ALT_RIGHT),
-            VK_MENU => Some(ALT_GENERIC),
-            VK_LCONTROL => Some(CONTROL_LEFT),
-            VK_RCONTROL => Some(CONTROL_RIGHT),
-            VK_CONTROL => Some(CONTROL_GENERIC),
-            VK_LSHIFT => Some(SHIFT_LEFT),
-            VK_RSHIFT => Some(SHIFT_RIGHT),
-            VK_SHIFT => Some(SHIFT_GENERIC),
-            VK_LWIN => Some(SUPER_LEFT),
-            VK_RWIN => Some(SUPER_RIGHT),
-            _ => None,
-        }
-    }
-
-    fn active_modifier_mask(pressed: u16) -> u8 {
-        let mut mask = 0;
-        if pressed & (ALT_LEFT | ALT_RIGHT | ALT_GENERIC) != 0 {
-            mask |= ALT;
-        }
-        if pressed & (CONTROL_LEFT | CONTROL_RIGHT | CONTROL_GENERIC) != 0 {
+    fn event_modifiers(flags: u32, mut key_is_down: impl FnMut(u16) -> bool) -> u8 {
+        // The hook can start while a modifier is already held, and another hook
+        // can hide its transitions. Do not rely on previously observed events.
+        // Alt is supplied with this event; the other keys have already updated
+        // their async state when the shortcut's main key reaches this callback.
+        let mut mask = if flags & LLKHF_ALTDOWN != 0 { ALT } else { 0 };
+        if key_is_down(VK_CONTROL) {
             mask |= CONTROL;
         }
-        if pressed & (SHIFT_LEFT | SHIFT_RIGHT | SHIFT_GENERIC) != 0 {
+        if key_is_down(VK_SHIFT) {
             mask |= SHIFT;
         }
-        if pressed & (SUPER_LEFT | SUPER_RIGHT) != 0 {
+        if key_is_down(VK_LWIN) || key_is_down(VK_RWIN) {
             mask |= SUPER;
         }
         mask
@@ -638,12 +609,55 @@ mod native {
         };
 
         assert!(!matches_shortcut(&binding, VK_NEXT as u32, 0));
-        assert!(matches_shortcut(&binding, VK_NEXT as u32, ALT_LEFT));
+        assert!(matches_shortcut(&binding, VK_NEXT as u32, ALT));
+        assert!(!matches_shortcut(&binding, VK_NEXT as u32, ALT | CONTROL));
+        assert!(!matches_shortcut(&binding, VK_PRIOR as u32, ALT));
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn first_alt_shortcut_does_not_need_an_observed_alt_key_down() {
+        let binding = InterceptedShortcut {
+            key: VK_NEXT as u32,
+            modifiers: ALT,
+            on_pressed: Arc::new(|| {}),
+        };
+        let modifiers = event_modifiers(LLKHF_ALTDOWN, |_| false);
+
+        assert!(matches_shortcut(&binding, VK_NEXT as u32, modifiers));
         assert!(!matches_shortcut(
             &binding,
             VK_NEXT as u32,
-            ALT_LEFT | CONTROL_LEFT
+            event_modifiers(0, |_| false)
         ));
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn detects_modifiers_held_before_the_hook_started() {
+        for (key, modifier) in [
+            (VK_CONTROL, CONTROL),
+            (VK_SHIFT, SHIFT),
+            (VK_LWIN, SUPER),
+            (VK_RWIN, SUPER),
+        ] {
+            assert_eq!(event_modifiers(0, |vk| vk == key), modifier);
+            assert_eq!(
+                event_modifiers(LLKHF_ALTDOWN, |vk| vk == key),
+                ALT | modifier
+            );
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn released_modifiers_do_not_affect_the_next_shortcut() {
+        assert_eq!(
+            event_modifiers(LLKHF_ALTDOWN, |_| true),
+            ALT | CONTROL | SHIFT | SUPER
+        );
+        assert_eq!(event_modifiers(LLKHF_ALTDOWN, |_| false), ALT);
+        assert_eq!(event_modifiers(0, |_| false), 0);
     }
 
     pub async fn tray(tx: Sender<Command>) -> anyhow::Result<TrayIcon> {
