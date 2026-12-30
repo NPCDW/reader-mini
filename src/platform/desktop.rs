@@ -16,11 +16,18 @@ use std::{
 };
 
 #[cfg(windows)]
+pub(crate) struct GlobalHotkeyRegistration {
+    _registration: native::Registration,
+}
+
+#[cfg(windows)]
 pub(crate) fn bind_global_hotkey(
     hotkey: HotKey,
     on_pressed: Arc<dyn Fn() + Send + Sync>,
-) -> anyhow::Result<()> {
-    native::bind_global_hotkey(hotkey, on_pressed)
+) -> anyhow::Result<GlobalHotkeyRegistration> {
+    native::bind_global_hotkey(hotkey, on_pressed).map(|registration| GlobalHotkeyRegistration {
+        _registration: registration,
+    })
 }
 
 fn intercept_close(window: &Window, cx: &App, tx: Sender<Command>, action: Command) {
@@ -382,174 +389,136 @@ mod native {
     use super::*;
     use global_hotkey::hotkey::{Code, Modifiers as HotKeyModifiers};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use std::sync::{Mutex, OnceLock};
+    use std::thread::JoinHandle;
     use tray_icon::{
         MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
         menu::{Menu, MenuEvent, MenuItem},
     };
     use windows_sys::Win32::{
-        Foundation::{GetLastError, HWND, LPARAM, LRESULT, POINT, SetLastError, WPARAM},
+        Foundation::{
+            ERROR_HOTKEY_ALREADY_REGISTERED, GetLastError, HWND, LPARAM, LRESULT, POINT,
+            SetLastError, WPARAM,
+        },
         Graphics::Dwm::{
             DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
             DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmExtendFrameIntoClientArea,
             DwmSetWindowAttribute,
         },
-        System::LibraryLoader::GetModuleHandleW,
+        System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
         UI::{Controls::MARGINS, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     };
 
-    struct InterceptedShortcut {
-        key: u32,
-        modifiers: u8,
-        on_pressed: Arc<dyn Fn() + Send + Sync>,
+    const HOTKEY_ID: i32 = 1;
+
+    pub(super) struct Registration {
+        thread_id: u32,
+        thread: Option<JoinHandle<()>>,
     }
 
-    #[derive(Default)]
-    struct KeyboardHookState {
-        hook: usize,
-        binding: Option<InterceptedShortcut>,
-        consumed_key: Option<u32>,
-        consumed_key_swallowed: bool,
+    impl Drop for Registration {
+        fn drop(&mut self) {
+            let posted = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0) };
+            if posted == 0 {
+                log::warn!(
+                    "global hotkey: could not stop its thread: {}",
+                    std::io::Error::last_os_error()
+                );
+                return;
+            }
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
     }
 
-    fn keyboard_hook_state() -> &'static Mutex<KeyboardHookState> {
-        static STATE: OnceLock<Mutex<KeyboardHookState>> = OnceLock::new();
-        STATE.get_or_init(Default::default)
-    }
-
-    // RegisterHotKey reports a match but can still leave the keystroke for the foreground app.
-    // The low-level hook lets the global shortcut consume its main key before that app handles it.
+    // RegisterHotKey belongs to the thread that registers it. A dedicated message-loop thread
+    // receives WM_HOTKEY and keeps Windows from dispatching the registered chord to other apps.
     pub(super) fn bind_global_hotkey(
         hotkey: HotKey,
         on_pressed: Arc<dyn Fn() + Send + Sync>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Registration> {
         let key = virtual_key(hotkey.key)
-            .ok_or_else(|| anyhow::anyhow!("Windows 不支持拦截快捷键主键 {}", hotkey.key))?;
+            .ok_or_else(|| anyhow::anyhow!("Windows 不支持全局快捷键主键 {}", hotkey.key))?;
         let modifiers = modifier_mask(hotkey.mods);
-        let mut state = keyboard_hook_state().lock().unwrap();
-        if state.hook == 0 {
-            let module = unsafe { GetModuleHandleW(std::ptr::null()) };
-            let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), module, 0) };
-            anyhow::ensure!(
-                !hook.is_null(),
-                "安装 Windows 全局快捷键拦截器失败：{}",
+        register_hotkey(modifiers, key, on_pressed)
+    }
+
+    fn register_hotkey(
+        modifiers: HOT_KEY_MODIFIERS,
+        key: u32,
+        on_pressed: Arc<dyn Fn() + Send + Sync>,
+    ) -> anyhow::Result<Registration> {
+        let (ready_tx, ready_rx) = async_channel::bounded::<Result<u32, String>>(1);
+        let thread = std::thread::Builder::new()
+            .name("global-hotkey".into())
+            .spawn(move || run_hotkey_thread(modifiers, key, on_pressed, ready_tx))?;
+        match ready_rx.recv_blocking() {
+            Ok(Ok(thread_id)) => Ok(Registration {
+                thread_id,
+                thread: Some(thread),
+            }),
+            Ok(Err(error)) => {
+                let _ = thread.join();
+                Err(anyhow::anyhow!(error))
+            }
+            Err(_) => {
+                let _ = thread.join();
+                Err(anyhow::anyhow!("Windows 全局快捷键线程意外结束"))
+            }
+        }
+    }
+
+    fn run_hotkey_thread(
+        mut modifiers: HOT_KEY_MODIFIERS,
+        key: u32,
+        on_pressed: Arc<dyn Fn() + Send + Sync>,
+        ready: async_channel::Sender<Result<u32, String>>,
+    ) {
+        modifiers |= MOD_NOREPEAT;
+        let mut message = MSG::default();
+        unsafe {
+            PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+        }
+        if unsafe { RegisterHotKey(std::ptr::null_mut(), HOTKEY_ID, modifiers, key) } == 0 {
+            let error = unsafe { GetLastError() };
+            let message = if error == ERROR_HOTKEY_ALREADY_REGISTERED {
+                "全局快捷键已被其他程序占用".into()
+            } else {
+                format!(
+                    "RegisterHotKey 失败：{}",
+                    std::io::Error::from_raw_os_error(error as i32)
+                )
+            };
+            let _ = ready.send_blocking(Err(message));
+            return;
+        }
+        let _ = ready.send_blocking(Ok(unsafe { GetCurrentThreadId() }));
+        while unsafe { GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) } > 0 {
+            if message.message == WM_HOTKEY && message.wParam == HOTKEY_ID as usize {
+                on_pressed();
+            }
+        }
+        if unsafe { UnregisterHotKey(std::ptr::null_mut(), HOTKEY_ID) } == 0 {
+            log::debug!(
+                "global hotkey: could not unregister: {}",
                 std::io::Error::last_os_error()
             );
-            state.hook = hook as usize;
         }
-        state.binding = Some(InterceptedShortcut {
-            key,
-            modifiers,
-            on_pressed,
-        });
-        Ok(())
     }
 
-    unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        if code != HC_ACTION as i32 {
-            return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
-        }
-        let event = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
-        if event.flags & LLKHF_INJECTED != 0 {
-            return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
-        }
-        let key_up = event.flags & LLKHF_UP != 0
-            || wparam == WM_KEYUP as usize
-            || wparam == WM_SYSKEYUP as usize;
-        let key_down = wparam == WM_KEYDOWN as usize || wparam == WM_SYSKEYDOWN as usize;
-        let (consume, swallow, on_pressed) = {
-            let mut state = keyboard_hook_state().lock().unwrap();
-            let vk = event.vkCode;
-            if state.consumed_key == Some(vk) {
-                let swallow = state.consumed_key_swallowed;
-                if key_up {
-                    state.consumed_key = None;
-                }
-                (true, swallow, None)
-            } else if key_down {
-                let on_pressed = state.binding.as_ref().and_then(|binding| {
-                    if binding.key != vk {
-                        return None;
-                    }
-                    let modifiers = event_modifiers(event.flags, |key| unsafe {
-                        GetAsyncKeyState(i32::from(key)) < 0
-                    });
-                    if matches_shortcut(binding, vk, modifiers) {
-                        Some(binding.on_pressed.clone())
-                    } else {
-                        None
-                    }
-                });
-                if let Some(on_pressed) = on_pressed {
-                    let swallow = !foreground_is_current_process();
-                    state.consumed_key = Some(vk);
-                    state.consumed_key_swallowed = swallow;
-                    (true, swallow, Some(on_pressed))
-                } else {
-                    (false, false, None)
-                }
-            } else {
-                (false, false, None)
-            }
-        };
-        if let Some(on_pressed) = on_pressed {
-            on_pressed();
-        }
-        // Keep the app's own settings capture available when it is focused.
-        if consume && swallow {
-            return 1;
-        }
-        unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
-    }
-
-    fn foreground_is_current_process() -> bool {
-        let mut process_id = 0;
-        unsafe {
-            GetWindowThreadProcessId(GetForegroundWindow(), &mut process_id);
-        }
-        process_id == std::process::id()
-    }
-
-    fn matches_shortcut(binding: &InterceptedShortcut, key: u32, modifiers: u8) -> bool {
-        binding.key == key && modifiers == binding.modifiers
-    }
-
-    const ALT: u8 = 1;
-    const CONTROL: u8 = 2;
-    const SHIFT: u8 = 4;
-    const SUPER: u8 = 8;
-
-    fn event_modifiers(flags: u32, mut key_is_down: impl FnMut(u16) -> bool) -> u8 {
-        // The hook can start while a modifier is already held, and another hook
-        // can hide its transitions. Do not rely on previously observed events.
-        // Alt is supplied with this event; the other keys have already updated
-        // their async state when the shortcut's main key reaches this callback.
-        let mut mask = if flags & LLKHF_ALTDOWN != 0 { ALT } else { 0 };
-        if key_is_down(VK_CONTROL) {
-            mask |= CONTROL;
-        }
-        if key_is_down(VK_SHIFT) {
-            mask |= SHIFT;
-        }
-        if key_is_down(VK_LWIN) || key_is_down(VK_RWIN) {
-            mask |= SUPER;
-        }
-        mask
-    }
-
-    fn modifier_mask(modifiers: HotKeyModifiers) -> u8 {
+    fn modifier_mask(modifiers: HotKeyModifiers) -> HOT_KEY_MODIFIERS {
         let mut mask = 0;
         if modifiers.contains(HotKeyModifiers::ALT) {
-            mask |= ALT;
+            mask |= MOD_ALT;
         }
         if modifiers.contains(HotKeyModifiers::CONTROL) {
-            mask |= CONTROL;
+            mask |= MOD_CONTROL;
         }
         if modifiers.contains(HotKeyModifiers::SHIFT) {
-            mask |= SHIFT;
+            mask |= MOD_SHIFT;
         }
         if modifiers.contains(HotKeyModifiers::META) {
-            mask |= SUPER;
+            mask |= MOD_WIN;
         }
         mask
     }
@@ -601,63 +570,9 @@ mod native {
 
     #[cfg(test)]
     #[test]
-    fn page_down_is_intercepted_only_with_the_configured_modifier() {
-        let binding = InterceptedShortcut {
-            key: VK_NEXT as u32,
-            modifiers: ALT,
-            on_pressed: Arc::new(|| {}),
-        };
-
-        assert!(!matches_shortcut(&binding, VK_NEXT as u32, 0));
-        assert!(matches_shortcut(&binding, VK_NEXT as u32, ALT));
-        assert!(!matches_shortcut(&binding, VK_NEXT as u32, ALT | CONTROL));
-        assert!(!matches_shortcut(&binding, VK_PRIOR as u32, ALT));
-    }
-
-    #[cfg(test)]
-    #[test]
-    fn first_alt_shortcut_does_not_need_an_observed_alt_key_down() {
-        let binding = InterceptedShortcut {
-            key: VK_NEXT as u32,
-            modifiers: ALT,
-            on_pressed: Arc::new(|| {}),
-        };
-        let modifiers = event_modifiers(LLKHF_ALTDOWN, |_| false);
-
-        assert!(matches_shortcut(&binding, VK_NEXT as u32, modifiers));
-        assert!(!matches_shortcut(
-            &binding,
-            VK_NEXT as u32,
-            event_modifiers(0, |_| false)
-        ));
-    }
-
-    #[cfg(test)]
-    #[test]
-    fn detects_modifiers_held_before_the_hook_started() {
-        for (key, modifier) in [
-            (VK_CONTROL, CONTROL),
-            (VK_SHIFT, SHIFT),
-            (VK_LWIN, SUPER),
-            (VK_RWIN, SUPER),
-        ] {
-            assert_eq!(event_modifiers(0, |vk| vk == key), modifier);
-            assert_eq!(
-                event_modifiers(LLKHF_ALTDOWN, |vk| vk == key),
-                ALT | modifier
-            );
-        }
-    }
-
-    #[cfg(test)]
-    #[test]
-    fn released_modifiers_do_not_affect_the_next_shortcut() {
-        assert_eq!(
-            event_modifiers(LLKHF_ALTDOWN, |_| true),
-            ALT | CONTROL | SHIFT | SUPER
-        );
-        assert_eq!(event_modifiers(LLKHF_ALTDOWN, |_| false), ALT);
-        assert_eq!(event_modifiers(0, |_| false), 0);
+    fn maps_shortcut_modifiers_to_register_hotkey_flags() {
+        let modifiers = HotKeyModifiers::ALT | HotKeyModifiers::CONTROL | HotKeyModifiers::SHIFT;
+        assert_eq!(modifier_mask(modifiers), MOD_ALT | MOD_CONTROL | MOD_SHIFT);
     }
 
     pub async fn tray(tx: Sender<Command>) -> anyhow::Result<TrayIcon> {

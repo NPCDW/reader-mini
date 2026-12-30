@@ -157,6 +157,8 @@ pub fn validate_reading(cfg: &Config) -> anyhow::Result<()> {
 pub struct Binding {
     #[cfg(not(windows))]
     manager: Option<GlobalHotKeyManager>,
+    #[cfg(windows)]
+    _registration: Option<crate::platform::desktop::GlobalHotkeyRegistration>,
     current: Option<HotKey>,
 }
 
@@ -178,7 +180,9 @@ impl Binding {
         }
         #[cfg(windows)]
         {
-            crate::platform::desktop::bind_global_hotkey(new, on_pressed)?;
+            self._registration = Some(crate::platform::desktop::bind_global_hotkey(
+                new, on_pressed,
+            )?);
         }
         #[cfg(not(windows))]
         {
