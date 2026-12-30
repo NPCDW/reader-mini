@@ -1,5 +1,8 @@
 //! GPUI 线程统一处理托盘、快捷键与系统窗口事件。
-use crate::app::{Command, Library, views::reader::Reader};
+use crate::{
+    app::{Command, Library, views::reader::Reader},
+    services::updater,
+};
 use async_channel::Sender;
 #[cfg(windows)]
 use global_hotkey::hotkey::HotKey;
@@ -100,6 +103,13 @@ pub(crate) fn launch(cx: &mut App) {
         }
     }));
     let first = open_main(cx, tx.clone(), None);
+    let update = tokio::task::spawn_blocking(updater::check_and_install);
+    cx.spawn(async move |_| match update.await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => eprintln!("启动时检查更新失败：{error:#}"),
+        Err(error) => eprintln!("启动时更新任务失败：{error}"),
+    })
+    .detach();
     cx.spawn(async move |cx| {
         let mut main = match first.await {
             Ok(main) => main,
@@ -713,9 +723,10 @@ mod native {
             return;
         }
         let position = ((cursor.y as u16 as u32) << 16 | cursor.x as u16 as u32) as isize;
-        // SAFETY: 投递给当前窗口，避免在 GPUI 鼠标回调中重入系统拖动循环。
+        // The system move/size loop must start while the initiating mouse button is
+        // still down. Sending the command synchronously keeps that input context.
         unsafe {
-            PostMessageW(hwnd, WM_SYSCOMMAND, action as usize, position);
+            SendMessageW(hwnd, WM_SYSCOMMAND, action as usize, position);
         }
     }
 }

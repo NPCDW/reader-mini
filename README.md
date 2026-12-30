@@ -78,3 +78,11 @@ cargo packager --release --formats appimage
 ```
 
 Windows 安装包使用 `cargo packager --release --formats nsis`。GPUI release shader 编译需要 Windows SDK 中的 `fxc.exe`，Windows release 应在 Windows 构建环境执行。所有打包产物写入 `target/packages/`。版本标签构建会将 Linux x86、Linux ARM 和 Windows 安装包附加到 GitHub Release。
+
+## 自动更新
+
+AppImage 和 Windows NSIS 安装包会在应用启动时检查 GitHub 最新 Release，并通过 `cargo-packager-updater` 校验签名后安装更新。Linux `.deb` 安装不执行原地更新。
+
+更新检查需要构建时嵌入清单地址和公钥。GitHub Actions 发布工作流会设置这两个编译环境变量，本地构建默认不启用更新检查。
+
+发布前需要运行 `cargo packager signer generate --ci --path private.key` 生成 minisign 密钥，将 `private.key` 内容保存为仓库 Actions secret `CARGO_PACKAGER_SIGN_PRIVATE_KEY`，并将 `private.key.pub` 内容保存为 Actions repository variable `READER_MINI_UPDATE_PUBKEY`。工作流会为安装包签名并生成 `updater.json`，再将清单附加到 Release。

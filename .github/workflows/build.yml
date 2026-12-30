@@ -39,7 +39,19 @@ jobs:
       - name: Install cargo-packager
         run: cargo install cargo-packager --locked
 
+      - name: Validate updater signing configuration
+        shell: bash
+        env:
+          READER_MINI_UPDATE_PUBKEY: ${{ vars.READER_MINI_UPDATE_PUBKEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
+        run: |
+          test -n "$READER_MINI_UPDATE_PUBKEY" || { echo "READER_MINI_UPDATE_PUBKEY repository variable is required" >&2; exit 1; }
+          test -n "$CARGO_PACKAGER_SIGN_PRIVATE_KEY" || { echo "CARGO_PACKAGER_SIGN_PRIVATE_KEY repository secret is required" >&2; exit 1; }
+
       - name: Build release binary
+        env:
+          READER_MINI_UPDATE_ENDPOINT: ${{ github.server_url }}/${{ github.repository }}/releases/latest/download/updater.json
+          READER_MINI_UPDATE_PUBKEY: ${{ vars.READER_MINI_UPDATE_PUBKEY }}
         run: cargo build --locked --release
 
       - name: Prepare AppImage runtime
@@ -55,12 +67,16 @@ jobs:
 
       - name: Package Linux release
         if: matrix.os == 'linux'
+        env:
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
         run: |
           cargo packager --release --formats deb
           cargo packager --release --formats appimage
 
       - name: Package Windows release
         if: matrix.os == 'windows'
+        env:
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
         run: cargo packager --release --formats nsis
 
       - uses: actions/upload-artifact@v4
@@ -78,6 +94,63 @@ jobs:
           pattern: reader-*
           path: release
           merge-multiple: true
+
+      - name: Generate updater manifest
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          from urllib.parse import quote
+
+          release_dir = Path("release")
+          packages = sorted(
+              [*release_dir.glob("*.AppImage"), *release_dir.glob("*-setup.exe")]
+          )
+          if not packages:
+              raise SystemExit("No supported updater packages were produced")
+
+          version = None
+          platforms = {}
+          base_url = (
+              f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}"
+              f"/releases/download/{quote(os.environ['GITHUB_REF_NAME'], safe='')}"
+          )
+          for package in packages:
+              package_version = package.name.removeprefix("reader-mini_").split("_", 1)[0]
+              if version is not None and package_version != version:
+                  raise SystemExit("Updater packages contain different versions")
+              version = package_version
+
+              signature_path = package.with_name(package.name + ".sig")
+              if not signature_path.is_file():
+                  raise SystemExit(f"Missing package signature: {signature_path}")
+
+              if package.name.endswith(".AppImage"):
+                  arch = package.name.removeprefix(
+                      f"reader-mini_{version}_"
+                  ).removesuffix(".AppImage")
+                  target = f"linux-{arch}"
+                  update_format = "appimage"
+              else:
+                  target = "windows-x86_64"
+                  update_format = "nsis"
+
+              platforms[target] = {
+                  "url": f"{base_url}/{quote(package.name, safe='-_.')}",
+                  "signature": signature_path.read_text(encoding="utf-8"),
+                  "format": update_format,
+              }
+
+          (release_dir / "updater.json").write_text(
+              json.dumps({"version": version, "platforms": platforms}, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          PY
 
       - uses: softprops/action-gh-release@v2
         with:

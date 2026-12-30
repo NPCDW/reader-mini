@@ -123,8 +123,12 @@ impl Reader {
     fn resize_handles(&self, cx: &Context<Self>) -> Vec<Div> {
         use CursorStyle::*;
         use ResizeEdge::*;
-        let edge = px(5.);
-        let corner = px(10.);
+        // Keep the hit areas inside the client region. Windows leaves a native
+        // frame inset around client-decorated windows, so a narrow handle can
+        // otherwise end up entirely under the non-client area on the right and
+        // bottom edges.
+        let edge = px(8.);
+        let corner = px(14.);
         [
             (Top, ResizeUpDown, div().top_0().left_0().w_full().h(edge)),
             (
