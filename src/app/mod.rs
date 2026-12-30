@@ -47,7 +47,7 @@ enum UpdateState {
     Checking,
     Unavailable,
     UpToDate,
-    Available(updater::Update),
+    Available(Box<updater::Update>),
     Installing,
     Installed,
 }

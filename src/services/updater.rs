@@ -5,7 +5,7 @@ use std::time::Duration;
 pub(crate) enum CheckResult {
     Unavailable,
     UpToDate,
-    Available(Update),
+    Available(Box<Update>),
 }
 
 pub(crate) fn check() -> anyhow::Result<CheckResult> {
@@ -34,10 +34,10 @@ pub(crate) fn check() -> anyhow::Result<CheckResult> {
         let updater = UpdaterBuilder::new(env!("CARGO_PKG_VERSION").parse()?, config)
             .timeout(Duration::from_secs(30))
             .build()?;
-        return Ok(match updater.check()? {
-            Some(update) => CheckResult::Available(update),
+        Ok(match updater.check()? {
+            Some(update) => CheckResult::Available(Box::new(update)),
             None => CheckResult::UpToDate,
-        });
+        })
     }
 
     #[cfg(not(any(target_os = "linux", windows)))]
