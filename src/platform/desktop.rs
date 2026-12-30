@@ -5,7 +5,10 @@ use async_channel::Sender;
 use global_hotkey::hotkey::HotKey;
 #[cfg(not(windows))]
 use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
-use gpui::{prelude::*, *};
+use gpui::{
+    App, Bounds, Entity, ResizeEdge, Task, TitlebarOptions, Window, WindowBounds,
+    WindowDecorations, WindowHandle, WindowKind, WindowOptions, prelude::*, px, size,
+};
 use gpui_component::{Root, Theme, ThemeMode};
 use std::{
     sync::Arc,
@@ -99,7 +102,7 @@ fn open_reader(cx: &mut App, library: Entity<Library>) -> Task<anyhow::Result<Wi
         let hwnd = handle.update(cx, |_, window, _| native::hwnd(window))??;
         // Changing the frame sends synchronous resize messages. Let GPUI finish
         // opening the window and release its App borrow before doing so.
-        if let Err(error) = native::configure_reader(hwnd) {
+        if let Err(error) = native::configure_reader(hwnd, bounds) {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
             return Err(error);
         }
@@ -199,12 +202,20 @@ pub(crate) fn launch(cx: &mut App) {
                         }
                     }
                     if let Some(handle) = reader {
-                        visible = handle
-                            .update(cx, |root, w, cx| {
-                                reader_view(root).update(cx, |reader, _| reader.on_show());
-                                show(w, true);
-                            })
-                            .is_ok();
+                        let shown = handle.update(cx, |root, w, cx| {
+                            reader_view(root).update(cx, |reader, _| reader.on_show());
+                            #[cfg(not(windows))]
+                            show(w, true);
+                            #[cfg(windows)]
+                            {
+                                w.refresh();
+                                native::hwnd(w)
+                            }
+                        });
+                        // Activation can synchronously dispatch input back into GPUI.
+                        #[cfg(windows)]
+                        let shown = shown.and_then(|hwnd| hwnd).map(native::show_reader);
+                        visible = shown.is_ok();
                     }
                 }
                 Command::Hide | Command::Close => {
@@ -381,6 +392,7 @@ mod native {
 mod native {
     use super::*;
     use global_hotkey::hotkey::{Code, Modifiers as HotKeyModifiers};
+    use gpui::Pixels;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::thread::JoinHandle;
     use tray_icon::{
@@ -389,13 +401,21 @@ mod native {
     };
     use windows_sys::Win32::{
         Foundation::{ERROR_HOTKEY_ALREADY_REGISTERED, GetLastError, HWND, POINT, SetLastError},
-        Graphics::Dwm::{
-            DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
-            DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmExtendFrameIntoClientArea,
-            DwmSetWindowAttribute,
+        Graphics::{
+            Dwm::{
+                DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
+                DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmExtendFrameIntoClientArea,
+                DwmSetWindowAttribute,
+            },
+            Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint},
         },
         System::Threading::GetCurrentThreadId,
-        UI::{Controls::MARGINS, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        UI::{
+            Controls::MARGINS,
+            HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+            Input::KeyboardAndMouse::*,
+            WindowsAndMessaging::*,
+        },
     };
 
     const HOTKEY_ID: i32 = 1;
@@ -612,7 +632,17 @@ mod native {
         };
         Ok(handle.hwnd.get() as HWND)
     }
-    pub(super) fn configure_reader(hwnd: HWND) -> anyhow::Result<()> {
+    pub(super) fn configure_reader(hwnd: HWND, bounds: Bounds<Pixels>) -> anyhow::Result<()> {
+        // GPUI defers the initial placement of hidden windows until activate().
+        // The requested bounds are relative to the primary display's logical scale.
+        let (mut dpi_x, mut dpi_y) = (0, 0);
+        let result = unsafe {
+            let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+            GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y)
+        };
+        anyhow::ensure!(result >= 0, "读取主显示器 DPI 失败：{result:#x}");
+        let bounds = bounds.to_device_pixels(dpi_x as f32 / 96.0);
+
         // Preserve renderer-specific flags such as WS_EX_NOREDIRECTIONBITMAP.
         // WS_EX_APPWINDOW forces a taskbar button even for a tool window.
         let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
@@ -640,14 +670,14 @@ mod native {
                 SetWindowPos(
                     hwnd,
                     HWND_NOTOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    bounds.origin.x.0,
+                    bounds.origin.y.0,
+                    bounds.size.width.0,
+                    bounds.size.height.0,
+                    SWP_FRAMECHANGED | SWP_NOACTIVATE,
                 )
             } != 0,
-            "更新阅读窗口边框失败：{}",
+            "更新阅读窗口位置、尺寸和边框失败：{}",
             std::io::Error::last_os_error()
         );
         Ok(())
@@ -711,6 +741,24 @@ mod native {
         }
         Ok(())
     }
+    pub(super) fn show_reader(hwnd: HWND) {
+        // GPUI 的 activate_window() 会用 SendInput 模拟 Alt 按下和松开来激活窗口。
+        // Alt+PgDn 触发显示时，模拟的 Alt 松开会清除用户仍按住的 Alt 状态，
+        // 使后续 PgDn 无法继续触发全局快捷键。这里直接用 Win32 显示并激活窗口，
+        // 避免注入这组按键事件，保留真实的 Alt 按住状态。
+        unsafe {
+            ShowWindow(
+                hwnd,
+                if IsIconic(hwnd) != 0 {
+                    SW_RESTORE
+                } else {
+                    SW_SHOW
+                },
+            );
+            SetForegroundWindow(hwnd);
+        }
+    }
+
     pub fn drag(window: &gpui::Window, edge: Option<ResizeEdge>) {
         if let Err(error) = hwnd(window).and_then(|hwnd| begin_drag(hwnd, edge)) {
             eprintln!("移动或缩放阅读窗口失败：{error:#}");
@@ -759,7 +807,13 @@ mod native {
     #[cfg(test)]
     mod window_tests {
         use super::*;
+        use gpui::point;
         use windows_sys::{Win32::Foundation::RECT, core::w};
+
+        const READER_BOUNDS: Bounds<Pixels> = Bounds {
+            origin: point(px(40.), px(50.)),
+            size: size(px(411.), px(454.)),
+        };
 
         struct TestWindow(HWND);
 
@@ -795,7 +849,7 @@ mod native {
         #[test]
         fn reader_is_a_hidden_borderless_tool_window_in_normal_z_order() {
             let window = TestWindow::new();
-            configure_reader(window.0).unwrap();
+            configure_reader(window.0, READER_BOUNDS).unwrap();
             let style = unsafe { GetWindowLongPtrW(window.0, GWL_STYLE) } as u32;
             let ex_style = unsafe { GetWindowLongPtrW(window.0, GWL_EXSTYLE) } as u32;
             assert_ne!(style & WS_POPUP, 0);
@@ -817,7 +871,7 @@ mod native {
         #[test]
         fn move_and_all_resize_edges_release_capture_and_queue_the_system_command() {
             let window = TestWindow::new();
-            configure_reader(window.0).unwrap();
+            configure_reader(window.0, READER_BOUNDS).unwrap();
             for (edge, action) in [
                 (None, SC_MOVE | HTCAPTION),
                 (Some(ResizeEdge::Left), SC_SIZE | WMSZ_LEFT),
