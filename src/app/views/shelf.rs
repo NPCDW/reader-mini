@@ -190,17 +190,7 @@ impl Library {
                     })),
             );
         }
-        rail.child(
-            div()
-                .mt_auto()
-                .border_t_1()
-                .border_color(rgb(BORDER))
-                .pt_4()
-                .px_2()
-                .text_color(rgb(MUTED))
-                .text_size(px(12.))
-                .child(concat!("v", env!("CARGO_PKG_VERSION"))),
-        )
+        rail
     }
 
     fn book_row(&self, i: usize, cx: &Context<Self>) -> Div {

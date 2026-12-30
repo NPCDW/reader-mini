@@ -1,8 +1,5 @@
 //! GPUI 线程统一处理托盘、快捷键与系统窗口事件。
-use crate::{
-    app::{Command, Library, views::reader::Reader},
-    services::updater,
-};
+use crate::app::{Command, Library, views::reader::Reader};
 use async_channel::Sender;
 #[cfg(windows)]
 use global_hotkey::hotkey::HotKey;
@@ -124,13 +121,6 @@ pub(crate) fn launch(cx: &mut App) {
         }
     }));
     let first = open_main(cx, tx.clone(), None);
-    let update = tokio::task::spawn_blocking(updater::check_and_install);
-    cx.spawn(async move |_| match update.await {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => eprintln!("启动时检查更新失败：{error:#}"),
-        Err(error) => eprintln!("启动时更新任务失败：{error}"),
-    })
-    .detach();
     cx.spawn(async move |cx| {
         let mut main = match first.await {
             Ok(main) => main,

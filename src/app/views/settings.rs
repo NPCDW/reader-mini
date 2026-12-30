@@ -1,6 +1,6 @@
 use crate::{
     app::{
-        Command, Library,
+        Command, Library, UpdateState,
         views::shelf::{ACCENT, MUTED, button, column, input, panel, row},
     },
     config::{Config, Theme},
@@ -482,6 +482,59 @@ impl Library {
             ))
     }
 
+    fn update_panel(&self, cx: &Context<Self>) -> Div {
+        let status = match &self.update_state {
+            UpdateState::Idle => "尚未检查更新".to_owned(),
+            UpdateState::Checking => "正在检查更新…".to_owned(),
+            UpdateState::Unavailable => "此版本暂未配置在线更新".to_owned(),
+            UpdateState::UpToDate => "当前已是最新版本".to_owned(),
+            UpdateState::Available(update) => format!("发现新版本 v{}", update.version),
+            UpdateState::Installing => "正在下载并安装更新…".to_owned(),
+            UpdateState::Installed => "更新安装已启动，请按提示完成安装".to_owned(),
+        };
+        let busy = matches!(
+            &self.update_state,
+            UpdateState::Checking | UpdateState::Installing
+        );
+        let mut content = panel()
+            .child(heading("应用更新"))
+            .child(
+                row()
+                    .justify_between()
+                    .child(note(format!("当前版本 v{}", env!("CARGO_PKG_VERSION"))))
+                    .child(
+                        button(
+                            "check-updates",
+                            if matches!(&self.update_state, UpdateState::Checking) {
+                                "检查中…"
+                            } else {
+                                "检查更新"
+                            },
+                            false,
+                        )
+                        .when(!busy, |s| {
+                            s.on_click(cx.listener(|library, _, _, cx| {
+                                library.check_for_updates(cx);
+                            }))
+                        }),
+                    ),
+            )
+            .child(note(status));
+        if let UpdateState::Available(update) = &self.update_state {
+            let version = update.version.clone();
+            content = content.child(
+                row()
+                    .justify_between()
+                    .child(note(format!("v{version} 已可用")))
+                    .child(
+                        button("install-update", "下载并安装", true)
+                            .on_click(cx.listener(|library, _, _, cx| library.install_update(cx))),
+                    ),
+            );
+        }
+        content
+    }
+
     pub fn settings_page(&self, narrow: bool, cx: &Context<Self>) -> Div {
         let blur = self.settings.keys.close_on_blur;
         let service = panel()
@@ -526,6 +579,7 @@ impl Library {
             .px_5()
             .pb_5()
             .gap_4()
+            .child(self.update_panel(cx))
             .child(self.theme_panel(narrow, cx))
             .child(
                 div()

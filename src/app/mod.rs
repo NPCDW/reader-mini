@@ -3,7 +3,7 @@ use crate::services::api::{Book, Chapter};
 use crate::{
     config::Config,
     reading::paging::{Document, Start},
-    services::{api, hotkey, progress},
+    services::{api, hotkey, progress, updater},
 };
 use async_channel::Sender;
 use gpui::{Context, Task};
@@ -42,6 +42,16 @@ fn chapter_title(title: &str, index: i64) -> String {
     }
 }
 
+enum UpdateState {
+    Idle,
+    Checking,
+    Unavailable,
+    UpToDate,
+    Available(updater::Update),
+    Installing,
+    Installed,
+}
+
 #[derive(Default)]
 struct Catalog<T> {
     items: Vec<T>,
@@ -62,6 +72,7 @@ pub(crate) struct Library {
     editing: bool,
     notice: Option<(bool, String)>,
     dismiss: Option<Task<()>>,
+    update_state: UpdateState,
     document: Option<Document>,
     opening: Option<Task<()>>,
     read_error: Option<String>,
@@ -90,6 +101,7 @@ impl Library {
             editing: false,
             notice: None,
             dismiss: None,
+            update_state: UpdateState::Idle,
             document: None,
             opening: None,
             read_error: None,
@@ -160,6 +172,72 @@ impl Library {
             });
         }));
         cx.notify();
+    }
+
+    pub(crate) fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            &self.update_state,
+            UpdateState::Checking | UpdateState::Installing
+        ) {
+            return;
+        }
+        self.update_state = UpdateState::Checking;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = tokio::task::spawn_blocking(updater::check)
+                .await
+                .unwrap_or_else(|error| Err(error.into()));
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(updater::CheckResult::Unavailable) => {
+                        this.update_state = UpdateState::Unavailable;
+                    }
+                    Ok(updater::CheckResult::UpToDate) => {
+                        this.update_state = UpdateState::UpToDate;
+                    }
+                    Ok(updater::CheckResult::Available(update)) => {
+                        let version = update.version.clone();
+                        this.update_state = UpdateState::Available(update);
+                        this.success(format!("发现新版本 v{version}，可在设置中下载并安装"), cx);
+                    }
+                    Err(error) => {
+                        this.update_state = UpdateState::Idle;
+                        this.error(format!("检查更新失败：{error:#}"), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn install_update(&mut self, cx: &mut Context<Self>) {
+        let UpdateState::Available(update) = &self.update_state else {
+            return;
+        };
+        let update = update.clone();
+        let install_update = update.clone();
+        self.update_state = UpdateState::Installing;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = tokio::task::spawn_blocking(move || updater::install(&install_update))
+                .await
+                .unwrap_or_else(|error| Err(error.into()));
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => {
+                        this.update_state = UpdateState::Installed;
+                        this.success("更新安装已启动，请按提示完成安装", cx);
+                    }
+                    Err(error) => {
+                        this.update_state = UpdateState::Available(update);
+                        this.error(format!("下载并安装更新失败：{error:#}"), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn refresh(&mut self, quiet: bool, cx: &mut Context<Self>) {
