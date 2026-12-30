@@ -5491,7 +5491,7 @@ dependencies = [
 
 [[package]]
 name = "reader-mini"
-version = "0.10.8"
+version = "0.10.9"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5505,6 +5505,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "ksni",
+ "log",
  "raw-window-handle",
  "reqwest 0.13.6",
  "serde",

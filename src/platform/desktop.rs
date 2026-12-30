@@ -388,16 +388,13 @@ mod native {
         menu::{Menu, MenuEvent, MenuItem},
     };
     use windows_sys::Win32::{
-        Foundation::{
-            ERROR_HOTKEY_ALREADY_REGISTERED, GetLastError, HWND, LPARAM, LRESULT, POINT,
-            SetLastError, WPARAM,
-        },
+        Foundation::{ERROR_HOTKEY_ALREADY_REGISTERED, GetLastError, HWND, POINT, SetLastError},
         Graphics::Dwm::{
             DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
             DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmExtendFrameIntoClientArea,
             DwmSetWindowAttribute,
         },
-        System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
+        System::Threading::GetCurrentThreadId,
         UI::{Controls::MARGINS, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     };
 
